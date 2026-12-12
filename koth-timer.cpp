@@ -1,11 +1,13 @@
 /**
  * koth-timer.cpp
  * Albert Phan 2026-08-31
- * This is a koth timer featuring an LED rope and 2 main input buttons.
- * 
- * Stretch goals
- * - Speaker
- * - Configurable times
+ * This is a koth timer/game box using a Pi Pico 1 featuring:
+ * Oled 128*64 display
+ * Led bar
+ * Numpad
+ * Potentiometer
+ * Enter Button
+ * 2 Foot switches
  *
  * Uses WS2812 PIO code and color blending logic inspired by the auto-feeder project.
  *
@@ -36,6 +38,7 @@ extern "C" {
 #define DISPLAY_I2C_ADDR _u(0x3C) //_u(0x3C)
 #define DISPLAY_WIDTH _u(128)
 #define DISPLAY_HEIGHT _u(64)
+// press_start_2p font: 16 characters per line, 8 lines. Keep menu labels + values within 16 chars.
 
 // Pins
 #define WS2812_PIN 3
@@ -54,6 +57,9 @@ extern "C" {
 #define BUTTON_LOCK_TIME_MS 10
 #define BUTTON_LONG_PRESS_MS 500
 #define BUTTON_RETRIGGER_MS 250
+
+// Menu editing: pot must move this many ADC counts (of 4095) before it changes the value
+#define POT_EDIT_ENGAGE_COUNTS 100
 
 // Game Stuff
 #define ROUND_TIME_MIN_SECONDS 10
@@ -141,38 +147,24 @@ typedef enum
 } btn_map;
 
 
-class MenuItem
-{
-    public:
-        const char* display_name; // Name displayed on Menu
-        MenuItemType item_type; // Type of menu item (action, edit value, open menu, back)
-        MenuItemID item_id;
-
-        MenuItem(const char* name, MenuItemType type, MenuItemID id = MenuItemID::MAIN_MENU)
-        {
-            display_name = name;
-            item_type = type;
-            item_id = id;
-        }
-};
+// ---------------------------------------------------------------------------
+// Menu system
+// ---------------------------------------------------------------------------
 
 // MenuItemType defines the type of menu item, which determines how it behaves when selected.
 enum MenuItemType
 {
-    START_GAME,
-    EDIT_VALUE,
-    OPEN_MENU,
-    BACK,
-    ACTION
+    START_GAME, // Start the game for this menu's game mode
+    EDIT_VALUE, // Edit the value identified by item_id with the pot
+    OPEN_MENU,  // Open the submenu pointed to by target
+    BACK,       // Return to the parent menu
+    ACTION      // Perform the action identified by item_id
 };
 
-// Item IDs for the actions to be preformed when selected in the menu
+// Item IDs identify which value to edit or which action to perform.
 enum MenuItemID
-{   
-    MAIN_MENU,
-    CLASSIC_KOTH_MENU,
-    BOMB_DEFUSE_MENU,
-    SYSTEM_MENU,
+{
+    ITEM_NONE,
     KOTH_ROUND_TIME,
     KOTH_WIN_TIME,
     BOMB_ROUND_TIME,
@@ -181,30 +173,73 @@ enum MenuItemID
     ENTER_BOOTLOADER,
 };
 
+class MenuScreen;
+
+class MenuItem
+{
+    public:
+        const char* display_name; // Name displayed on Menu
+        MenuItemType item_type;   // Type of menu item (start game, edit value, open menu, back, action)
+        MenuItemID item_id;       // Which value/action this item refers to
+        MenuScreen* target;       // Submenu to open (OPEN_MENU only)
+
+        MenuItem(const char* name, MenuItemType type, MenuItemID id = ITEM_NONE)
+            : display_name(name), item_type(type), item_id(id), target(nullptr) {}
+
+        // Submenu item
+        MenuItem(const char* name, MenuScreen* submenu)
+            : display_name(name), item_type(OPEN_MENU), item_id(ITEM_NONE), target(submenu) {}
+};
+
 class MenuScreen
 {
     public:
         const char* display_name; // Name displayed on top of menu
-        MenuItem* items;    // Array of the menu items
+        MenuItem* items;          // Array of the menu items
         uint8_t item_count;
-        MenuItemType item_type;
-        
+        MenuScreen* parent;       // Menu to return to on BACK (set when this menu is opened)
 
         template <size_t N> // autodetermine item count
         MenuScreen(const char* name, MenuItem(&menu_items)[N])
-        {
-            display_name = name;
-            items = menu_items;
-            item_count = N;
-        }
+            : display_name(name), items(menu_items), item_count(N), parent(nullptr) {}
 };
 
+// Classic KOTH menu
+MenuItem classic_koth_menu_items[] = {
+    MenuItem("START GAME", START_GAME),
+    MenuItem("WIN TIME", EDIT_VALUE, KOTH_WIN_TIME),
+    MenuItem("ROUND TIME", EDIT_VALUE, KOTH_ROUND_TIME),
+    MenuItem("BACK", BACK),
+};
+MenuScreen classic_koth_menu_screen("CLASSIC KOTH", classic_koth_menu_items);
 
-// Init display with SSD1309 driver IC and a reset pin
-pico_oled display(OLED_SSD1309, DISPLAY_I2C_ADDR, DISPLAY_WIDTH, DISPLAY_HEIGHT, /*reset_gpio=*/ 15);
+// Bomb Defuse menu (not implemented yet)
+MenuItem bomb_defuse_menu_items[] = {
+    MenuItem("COMING SOON", ACTION),
+    MenuItem("BACK", BACK),
+};
+MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
 
-MenuItem* current_menu_item;
-MenuScreen* current_menu_screen;
+// System menu
+MenuItem system_menu_items[] = {
+    MenuItem("ENTER BOOT", ACTION, ENTER_BOOTLOADER),
+    MenuItem("BACK", BACK),
+};
+MenuScreen system_menu_screen("SYSTEM", system_menu_items);
+
+// Main menu
+MenuItem main_menu_items[] = {
+    MenuItem("CLASSIC KOTH", &classic_koth_menu_screen),
+    MenuItem("BOMB DEFUSE", &bomb_defuse_menu_screen),
+    MenuItem("SYSTEM", &system_menu_screen),
+};
+MenuScreen main_menu_screen("GAME MODE", main_menu_items);
+
+
+// Init display with SSD1309 driver IC (reset pin not wired)
+pico_oled display(OLED_SSD1309, DISPLAY_I2C_ADDR, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+
+MenuScreen* current_menu_screen = &main_menu_screen;
 uint8_t current_menu_index = 0;
 
 bool menu_active = true; // Start in menu mode for now, can change later
@@ -228,125 +263,136 @@ bool round_start_active = false;
 uint32_t round_start_countdown_ms = 0;
 bool round_start_requested = false;
 
+static MenuItem& selected_menu_item()
+{
+    return current_menu_screen->items[current_menu_index];
+}
+
+static void open_menu(MenuScreen* screen)
+{
+    current_menu_screen = screen;
+    current_menu_index = 0;
+}
+
+// Returns the setting an EDIT_VALUE item controls, or nullptr if it has none.
+static uint32_t* menu_value_ptr(MenuItemID id)
+{
+    switch (id) {
+        case KOTH_ROUND_TIME: return &configured_round_time_seconds;
+        case KOTH_WIN_TIME:   return &configured_win_time_seconds;
+        default:              return nullptr;
+    }
+}
+
+// Draws the current menu into the display buffer. The main loop clears and renders the display.
 void draw_menu()
 {
-    display.fill(0); // clear display
-    display.set_cursor(0,0);
+    MenuItem& selected = selected_menu_item();
 
     if (menu_editing) {
-        display.print("EDITING\n");
-        if (current_menu_item->item_id == KOTH_ROUND_TIME) {
-            display.print("ROUND TIME\n");
+        display.print("EDITING\n\r");
+        display.print(selected.display_name);
+        display.print("\n\r");
+        uint32_t* value = menu_value_ptr(selected.item_id);
+        if (value) {
             display.print("VALUE: ");
-            display.print_num("%d", configured_round_time_seconds);
-            display.print("s\n");
-        } else if (current_menu_item->item_id == KOTH_WIN_TIME) {
-            display.print("WIN TIME\n");
-            display.print("VALUE: ");
-            display.print_num("%d", configured_win_time_seconds);
-            display.print("s\n");
+            display.print_num("%d", *value);
+            display.print("s\n\r");
         }
         display.print("\n\rENTER TO SAVE");
-        display.render();
         return;
     }
 
     // Print out MenuScreen Title
     display.print(current_menu_screen->display_name);
-    uint8_t menu_text_y = display.get_font_height(); // first element after settings title
-    // Loop through menu items and display the text. If the menu is selected draw ">" in front of text
+    display.print("\n\r");
+
+    // Loop through menu items. The selected item gets a ">" in front of its text.
     for (uint8_t menu_index = 0; menu_index < current_menu_screen->item_count; menu_index++)
     {
-        if (menu_index == current_menu_index)
-        {
-            // display draw with ">"
-            display.print(">");
-            display.print(current_menu_screen->items[menu_index].display_name);
-            if (current_menu_item->item_id == KOTH_ROUND_TIME) {
+        const MenuItem& item = current_menu_screen->items[menu_index];
+        display.print(menu_index == current_menu_index ? ">" : " ");
+        display.print(item.display_name);
+
+        if (item.item_type == EDIT_VALUE) {
+            uint32_t* value = menu_value_ptr(item.item_id);
+            if (value) {
                 display.print(" ");
-                display.print_num("%d", configured_round_time_seconds);
-                display.print("s");
-            } else if (current_menu_item->item_id == KOTH_WIN_TIME) {
-                display.print(" ");
-                display.print_num("%d", configured_win_time_seconds);
-                display.print("s");
-            }
-        }
-        else
-        {
-            // display draw with space in front of text
-            display.print(" ");
-            display.print(current_menu_screen->items[menu_index].display_name);
-            if (current_menu_item->item_id == KOTH_ROUND_TIME) {
-                display.print(" ");
-                display.print_num("%d", configured_round_time_seconds);
-                display.print("s");
-            } else if (current_menu_item->item_id == KOTH_WIN_TIME) {
-                display.print(" ");
-                display.print_num("%d", configured_win_time_seconds);
+                display.print_num("%d", *value);
                 display.print("s");
             }
         }
         display.print("\n\r");
-        menu_text_y += display.get_font_height(); // Move to next row
     }
-    display.render();
 }
 
-void menu_up()
+// Moves the cursor to the next item (down the screen), wrapping to the top.
+void menu_next()
 {
     current_menu_index++;
     if (current_menu_index >= current_menu_screen->item_count)
         current_menu_index = 0;
-
-    draw_menu();
 }
 
-void menu_down()
+// Moves the cursor to the previous item (up the screen), wrapping to the bottom.
+void menu_prev()
 {
-    if(current_menu_index == 0)
+    if (current_menu_index == 0)
         current_menu_index = current_menu_screen->item_count - 1;
     else
         current_menu_index--;
-
-    draw_menu();
 }
 
-// Handles inputs in the menu menus. During editing, updates the values via the pot and enter will save and exit. Otherwise handles enter on selected item.
+// Pot position when editing started. The value only follows the pot once it has moved
+// more than POT_EDIT_ENGAGE_COUNTS from here, so entering edit mode doesn't change the value.
+static uint16_t edit_pot_start_raw = 0;
+static bool edit_pot_engaged = false;
+
+static void start_editing()
+{
+    menu_editing = true;
+    edit_pot_start_raw = read_adc_averaged();
+    edit_pot_engaged = false;
+}
+
+// Maps a raw pot reading onto min..max in step increments.
+static uint32_t pot_to_value(uint16_t raw, uint32_t min_value, uint32_t max_value, uint32_t step)
+{
+    uint32_t step_count = (max_value - min_value) / step;
+    uint32_t selected_step = ((uint32_t) raw * step_count) / 4095u;
+    return min_value + selected_step * step;
+}
+
+// Handles inputs in the menus. During editing, updates the value via the pot and enter will save and exit.
+// Otherwise handles navigation and enter on the selected item.
 void handle_menu()
-{   
+{
+    MenuItem& selected = selected_menu_item();
+
     // Menu editing mode
     if (menu_editing) {
-
-        // Read potentiometer value and map to the range of the setting being edited. Use a deadband to avoid jitter.
-        static uint16_t last_raw = 0;
         uint16_t raw = read_adc_averaged();
-        // Only update the round time if the raw ADC value has changed significantly to avoid jitter
-        if (abs((int)raw - (int)last_raw) > 20) {
-                last_raw = raw;
+        if (!edit_pot_engaged && abs((int)raw - (int)edit_pot_start_raw) > POT_EDIT_ENGAGE_COUNTS) {
+            edit_pot_engaged = true;
         }
-        if (current_menu_item->item_id == KOTH_ROUND_TIME) {
-            uint32_t step_count = (ROUND_TIME_MAX_SECONDS - ROUND_TIME_MIN_SECONDS) / ROUND_TIME_STEP_SECONDS;
-            uint32_t selected_step = ((uint32_t) raw * step_count) / 4095u;
-            configured_round_time_seconds = ROUND_TIME_MIN_SECONDS + selected_step * ROUND_TIME_STEP_SECONDS;
-        } else if (current_menu_item->item_id == KOTH_WIN_TIME) {
-            uint32_t step_count = (WIN_TIME_MAX_SECONDS - WIN_TIME_MIN_SECONDS) / WIN_TIME_STEP_SECONDS;
-            uint32_t selected_step = ((uint32_t) raw * step_count) / 4095u;
-            configured_win_time_seconds = WIN_TIME_MIN_SECONDS + selected_step * WIN_TIME_STEP_SECONDS;
-        } // Add more editing cases here eg bomb defuse time, bomb countdown time, etc.
+
+        if (edit_pot_engaged) {
+            if (selected.item_id == KOTH_ROUND_TIME) {
+                configured_round_time_seconds = pot_to_value(raw, ROUND_TIME_MIN_SECONDS, ROUND_TIME_MAX_SECONDS, ROUND_TIME_STEP_SECONDS);
+            } else if (selected.item_id == KOTH_WIN_TIME) {
+                configured_win_time_seconds = pot_to_value(raw, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS);
+            } // Add more editing cases here eg bomb defuse time, bomb countdown time, etc.
+        }
 
         if (btn_pressed[BUTTON_ENTER]) {
             menu_editing = false;
-            draw_menu();
-        } else {
-            draw_menu();
         }
         return;
     }
 
     // Enter button pressed, look at current menu item and perform action based on item type and id.
     if (btn_pressed[BUTTON_ENTER]) {
-        switch (current_menu_item->item_type) {
+        switch (selected.item_type) {
             case START_GAME:
                 printf("Selected GAME START\n");
                 waiting_for_round_start = false;
@@ -355,38 +401,40 @@ void handle_menu()
                 break;
 
             case OPEN_MENU:
-                printf("Opening menu: %s\n", current_menu_item->display_name);
-                current_menu_screen = (MenuScreen*)current_menu_item->item_id;
-                current_menu_index = 0;
-                current_menu_item = &current_menu_screen->items[current_menu_index];
-                draw_menu();
+                if (selected.target) {
+                    printf("Opening menu: %s\n", selected.target->display_name);
+                    selected.target->parent = current_menu_screen;
+                    open_menu(selected.target);
+                }
                 break;
-            
+
             case BACK:
-                printf("Going back to previous menu\n");
-                current_menu_screen = (MenuScreen*)current_menu_item->item_id;
-                current_menu_index = 0;
-                current_menu_item = &current_menu_screen->items[current_menu_index];
-                draw_menu();
+                if (current_menu_screen->parent) {
+                    printf("Going back to previous menu\n");
+                    open_menu(current_menu_screen->parent);
+                }
                 break;
 
             case EDIT_VALUE:
-                // Start editing the value of the selected menu item
+                if (menu_value_ptr(selected.item_id)) {
+                    start_editing();
+                }
                 break;
 
-            case ENTER_BOOTLOADER:
-                printf("Entering bootloader\n");
-                // Enter bootloader mode
-                reset_usb_boot(0, 0);
+            case ACTION:
+                if (selected.item_id == ENTER_BOOTLOADER) {
+                    printf("Entering bootloader\n");
+                    reset_usb_boot(0, 0);
+                }
                 break;
         }
+        return;
     }
 
-    if(btn_pressed[BUTTON_BLUE]) {
-        menu_up();
-    }
-    else if(btn_pressed[BUTTON_RED]) {
-        menu_down();
+    if (btn_pressed[BUTTON_BLUE]) {
+        menu_next();
+    } else if (btn_pressed[BUTTON_RED]) {
+        menu_prev();
     }
 }
 // Buzzer
@@ -1091,43 +1139,6 @@ int main() {
     bool overtime_active = false;
     uint8_t overtime_flips = 0;  // Track how many times lead changed during overtime
 
-    // Menus Init
-
-    // Classic KOTH menu
-    MenuItem classic_koth_menu_items[] = {
-        MenuItem("START GAME", START_GAME),
-        MenuItem("SET WIN TIME", EDIT_VALUE, KOTH_WIN_TIME),
-        MenuItem("SET ROUND TIME", EDIT_VALUE, KOTH_ROUND_TIME),
-        MenuItem("BACK", BACK, &main_menu_screen), // Not sure if I want a pointer to the main menu or a switch statement in the menu handler to go back to main menu.
-    };
-    MenuScreen classic_koth_menu_screen("CLASSIC KOTH",classic_koth_menu_items);
-
-    // Bomb Defuse menu
-    MenuItem bomb_defuse_menu_items[] = {
-        MenuItem("START GAME"),
-        MenuItem("SET DEFUSE TIME"),
-        MenuItem("SET ROUND TIME"),
-        MenuItem("BACK"),
-    };
-    MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE",bomb_defuse_menu_items);
-
-    // System menu
-    // Currently enter boot and debug menu
-    MenuItem system_menu_items[] = {
-        MenuItem("ENTER BOOT"),
-        MenuItem("DEBUG MENU"),
-        MenuItem("BACK"),
-    };
-    MenuScreen system_menu_screen("SYSTEM",system_menu_items);
-
-    // Main menu
-    MenuItem main_menu_items[] = {
-        MenuItem("CLASSIC KOTH", &classic_koth_menu_screen),
-        MenuItem("BOMB DEFUSE", &bomb_defuse_menu_screen),
-        MenuItem("SYSTEM", &system_menu_screen),
-    };
-    MenuScreen main_menu_screen("GAME MODE SELECT",main_menu_items);
-
     while (true) {
         /*
         Classic Koth Game Logic
@@ -1198,8 +1209,9 @@ int main() {
 
         if (btn_pressed[BUTTON_ENTER]) {
             if (!menu_active) {
+                // Return to the menu the game was started from, with START GAME selected
                 menu_active = true;
-                menu_item = START_GAME;
+                current_menu_index = 0;
                 btn_pressed[BUTTON_ENTER] = 0; // Clear the button press to avoid immediately selecting the menu item
             }
         }
@@ -1208,10 +1220,12 @@ int main() {
         display.set_cursor(0,0);
 
         if (menu_active) {
-            // Menu is active, don't update game state
-            draw_menu();
+            // Handle input first so the screen shows this loop's changes
             handle_menu();
-        } //
+            if (menu_active) {
+                draw_menu();
+            }
+        }
 
         if (round_start_requested) {
             // Reset game state for a new round

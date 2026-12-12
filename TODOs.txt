@@ -1,16 +1,52 @@
 TODOs
-[] Add a different colour flash for end of Round start countdown.
-[] Wire up numpad
+[x] Wire up numpad
+    Numpad is basic 4x3 numpad 
+    Layout is
+    123
+    456
+    789
+    *0#
+
+    Pinouts
+    Row 0 - GP15
+    Row 1 - GP16
+    Row 2 - GP18
+    Row 3 - GP19
+    Col 0 - GP20
+    Col 1 - GP21
+    Col 2 - GP22
+
+[] Create code to read numpad (multiplexing)
+[] Press * to move Up a menu item
+[] Press # to move Down a menu item
+
 
 Gamemodes:
 [] Add a bomb defuse mode.
-    [] Press Code on screen to arm.
+    [] Editable settings
+        [] Length of Code 4-20(default 12)
+        [] Bomb Time - 10-300 seconds (10s increments)
+    [] Arm bomb Option on menu. Pressing Enter Arms Bomb
     [] Press Code on screen to disarm.
-
-Minor bugs:
+        [] Your code you pressed will show up in order.
+        [] Press * to restart code input
+    [] Use similar overtime from koth beeping tones that get faster as bomb is about to explode
+    [] For now do not use LEDS for this gamemode
 
 
 [] Create a more expandable menu system
+    [] For example
+    Top layer menu
+    - Choose game mode
+        - Gamemode
+            - Editable Settings for gamemode (eg. Round time)
+                - Editing Menu
+                - Enter to save (keep same type of editing)
+            - Start Gamemode
+            - Back up a menu
+    - Potentially other global settings (not thought of yet)
+    - Enter Bootloader
+
     [x] Create MenuScreen class
     [x] Create MenuItem class
     [x] Add more more item ids and types so menu handling knows what to do.
@@ -18,25 +54,26 @@ Minor bugs:
             ├── display_name
             ├── type
             └── data
-    [] Refactor menu drawing and editing based on itemtype and itemID data
-    [] Init the menu screens and the menu items with ids
-    [] Get working main menu to swap between sub menus
-    [] Include Back to go back a menu
+    [x] Refactor menu drawing and editing based on itemtype and itemID data
+    [x] Init the menu screens and the menu items with ids
+    [x] Get working main menu to swap between sub menus
+    [x] Include Back to go back a menu
 
 
 [] Added debug info back into screen during gameplay
+[] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0
 
 Refactoring to do
 [] Have a game state machine instead of state flags.
 [] Create a function to have a fresh game state when requesting a new round. There's a ton of flags to set here.
 
-Stretch Goals:
+Stretch Goals when Hardware is available:
 [] Audio
     [] Speaker announcer
 
 
 Hardware:
-[] Wire up numpad
+[x] Wire up numpad
 [x] Design Box
     - Pico
     - Button Wire inputs
