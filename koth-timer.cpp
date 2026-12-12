@@ -644,6 +644,17 @@ static void draw_arrow(uint8_t center_x, uint8_t y, bool up)
     }
 }
 
+// Show a message, then reboot into the USB bootloader (does not return)
+static void enter_bootloader()
+{
+    printf("Entering bootloader\n");
+    display.fill(0);
+    display.set_cursor(0, 0);
+    display.print("Entering\n\rBootloader...");
+    display.render();
+    reset_usb_boot(0, 0);
+}
+
 static void draw_controls_text(const char* text)
 {
     display.set_cursor(0, controls_line_y());
@@ -941,8 +952,7 @@ void handle_menu()
 
             case ACTION:
                 if (selected.item_id == ENTER_BOOTLOADER) {
-                    printf("Entering bootloader\n");
-                    reset_usb_boot(0, 0);
+                    enter_bootloader();
                 } else if (selected.item_id == BOMB_START) {
                     printf("Bomb game start\n");
                     active_mode = GameMode::BOMB;
@@ -2224,7 +2234,7 @@ int main() {
         // Button Handling
         
         if (btn_pressed[BUTTON_BOOT]) {
-            reset_usb_boot(0, 0); // Enter bootloader
+            enter_bootloader();
         }
 
         // Enter is ignored while the bomb is armed: leaving to the menu would lose the bomb screen
