@@ -19,7 +19,7 @@ TODOs
 [x] Create code to read numpad (multiplexing)
 [x] Press * to move Up a menu item
 [x] Press # to move Down a menu item
-[] Make 0 do the same as Enter but disable that during any menus or gamemodes that might use it
+[x] Make 0 do the same as Enter but disable that during any menus or gamemodes that might use it
 
 
 Gamemodes:
@@ -63,7 +63,20 @@ Gamemodes:
 
 [] Added debug info back into screen during gameplay
 [x] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
-[] At bottom of screen show the button controls (*: [UP arrow] 0: Enter #: [DOWN arrow]). During the bomb mode, show (*: Clears Input)
+[x] At bottom of screen show the button controls (*: [UP arrow] 0: Enter #: [DOWN arrow]). During the bomb mode, show (*: Clears Input)
+
+[] Look into reducing beeper volume
+
+System Settings
+[] Add LED test mode
+    [] Change what the pot does, colour, brightness, or LED lit amount (from bottom of led bar to top)
+    POT: Colour
+[] Beeper settings
+    [] Press button to play beep
+    [] Option to turn off beeper for testing
+
+
+
 
 Refactoring to do
 [x] Have a game state machine instead of state flags.

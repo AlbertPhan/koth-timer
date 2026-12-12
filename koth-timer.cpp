@@ -254,6 +254,17 @@ static void numpad_scan()
     }
 }
 
+// Bit in numpad_held / numpad_pressed for a key character, or 0 if it isn't on the keypad.
+static uint16_t numpad_key_bit(char key)
+{
+    for (uint8_t i = 0; i < NUMPAD_KEYS; i++) {
+        if (numpad_keymap[i] == key) {
+            return 1u << i;
+        }
+    }
+    return 0;
+}
+
 // Returns the character of a key pressed this loop, or 0 if none.
 // If several keys went down in the same loop, the first in keymap order is returned.
 static char numpad_get_key()
@@ -515,6 +526,44 @@ static const MenuValue* menu_value(MenuItemID id)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Controls hint on the bottom line of the screen
+// ---------------------------------------------------------------------------
+
+static uint8_t controls_line_y()
+{
+    return DISPLAY_HEIGHT - display.get_font_height();
+}
+
+// Small filled triangle, 7 px wide and 4 px tall, centred on center_x
+static void draw_arrow(uint8_t center_x, uint8_t y, bool up)
+{
+    for (uint8_t row = 0; row < 4; row++) {
+        uint8_t half_width = up ? row : 3 - row;
+        display.draw_fast_hline(center_x - half_width, center_x + half_width, y + 1 + row);
+    }
+}
+
+static void draw_controls_text(const char* text)
+{
+    display.set_cursor(0, controls_line_y());
+    display.print(text);
+}
+
+// "*:^ 0:ENTER #:v" with drawn arrows (8 px per character)
+static void draw_menu_controls()
+{
+    uint8_t y = controls_line_y();
+    display.set_cursor(0, y);
+    display.print("*:");
+    draw_arrow(19, y, true);
+    display.set_cursor(32, y);
+    display.print("0:ENTER");
+    display.set_cursor(96, y);
+    display.print("#:");
+    draw_arrow(115, y, false);
+}
+
 // Draws the current menu into the display buffer. The main loop clears and renders the display.
 void draw_menu()
 {
@@ -539,7 +588,7 @@ void draw_menu()
         display.print("LAST:");
         display.print(last);
         display.print_num(" CNT:%d\n\r", numpad_test_press_count);
-        display.print("ENTER TO EXIT");
+        draw_controls_text("ENTER TO EXIT"); // 0 is being tested, so only the button exits
         return;
     }
 
@@ -554,7 +603,7 @@ void draw_menu()
             display.print(setting->unit);
             display.print("\n\r");
         }
-        display.print("\n\rENTER TO SAVE");
+        draw_controls_text("0/ENTER: SAVE");
         return;
     }
 
@@ -579,6 +628,8 @@ void draw_menu()
         }
         display.print("\n\r");
     }
+
+    draw_menu_controls();
 }
 
 // Moves the cursor to the next item (down the screen), wrapping to the top.
@@ -1578,22 +1629,29 @@ static void draw_bomb(uint32_t now_ms)
             if (bomb.wrong_code_until_ms != 0) {
                 display.print("WRONG CODE!\n\r");
             } else {
-                display.print("INPUT: * CLEARS\n\r");
+                display.print("INPUT:\n\r");
             }
             print_wrapped(bomb.input);
+            draw_controls_text("*: CLEARS INPUT");
             break;
         }
 
         case BombPhase::DEFUSED:
             display.print("BOMB DEFUSED!\n\r\n\r");
-            display.print_num("%ds LEFT\n\r\n\r", (bomb.defused_remaining_ms + 999u) / 1000u);
-            display.print("ENTER FOR MENU");
+        {
+            char time_left[DISPLAY_CHARS_PER_LINE + 1];
+            snprintf(time_left, sizeof(time_left), "%lu.%03lus LEFT",
+                     (unsigned long) (bomb.defused_remaining_ms / 1000u),
+                     (unsigned long) (bomb.defused_remaining_ms % 1000u));
+            display.print(time_left);
+            draw_controls_text("0/ENTER: MENU");
+        }
             break;
 
         case BombPhase::EXPLODED:
             display.print("BOOM!\n\r\n\r");
-            display.print("BOMB EXPLODED\n\r\n\r");
-            display.print("ENTER FOR MENU");
+            display.print("BOMB EXPLODED");
+            draw_controls_text("0/ENTER: MENU");
             break;
     }
 }
@@ -1768,13 +1826,25 @@ int main() {
 
         numpad_scan();
 
+        const bool bomb_armed = active_mode == GameMode::BOMB && bomb.phase == BombPhase::ARMED;
+
+        // Numpad 0 works as Enter, except where the digits are being used
+        // (numpad test screen, typing the bomb code)
+        const bool numpad_digits_in_use = (menu_active && numpad_test_active) || (!menu_active && bomb_armed);
+        const uint16_t zero_bit = numpad_key_bit('0');
+        if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
+            btn_pressed[BUTTON_ENTER] = 1;
+            numpad_pressed &= ~zero_bit; // Consumed as Enter, so it can't also be typed this loop
+        }
+
         // Button Handling
         
         if (btn_pressed[BUTTON_BOOT]) {
             reset_usb_boot(0, 0); // Enter bootloader
         }
 
-        if (btn_pressed[BUTTON_ENTER]) {
+        // Enter is ignored while the bomb is armed: leaving to the menu would lose the bomb screen
+        if (btn_pressed[BUTTON_ENTER] && !bomb_armed) {
             if (!menu_active) {
                 // Return to the menu the game was started from, with START GAME selected
                 menu_active = true;
@@ -1809,8 +1879,12 @@ int main() {
 
         // Numpad keys go to the bomb only while its screen is showing
         update_bomb(now_ms, menu_active ? 0 : numpad_get_key());
-        if (!menu_active && active_mode == GameMode::BOMB) {
-            draw_bomb(now_ms);
+        if (!menu_active) {
+            if (active_mode == GameMode::BOMB) {
+                draw_bomb(now_ms);
+            } else {
+                draw_controls_text("0/ENTER: MENU");
+            }
         }
 
         // Read-only views of the game phase for rendering and sound
