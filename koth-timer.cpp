@@ -133,6 +133,9 @@ extern "C" {
 #define TTT_GRACE_MS 5000     // No beeping for this long after planting
 #define TTT_VOLUME_MAX_PERCENT 50 // At the shortest bomb time
 #define TTT_VOLUME_MIN_PERCENT 20 // At the longest bomb time
+#define TTT_DEFUSE_LENGTH_MIN BOMB_CODE_LENGTH_MIN // Defuse code length at the shortest bomb time (CODE LEN is used at the longest)
+#define TTT_BEEP_PERIOD_DIVISOR 30 // Beep period = seconds left / 30 (from the TTT C4)
+#define TTT_BEEP_ON_MS 100         // Beep length, shortened to half the period when beeps get faster than that
 
 #define ROUND_START_TIME 10 // Time for the round start countdown
 #define ROUND_START_END_BEEP_DURATION 2000 // Duration of the round start end beep in milliseconds
@@ -1060,6 +1063,7 @@ enum class BeepPattern {
     START_GAME,
     GAME_OVER,
     OVERTIME,  // Beeps speed up from 1 Hz to 7 Hz as the countdown runs out
+    TTT_BOMB,  // Beep period = seconds left / TTT_BEEP_PERIOD_DIVISOR
     DEFUSED,   // Three quick beeps, once
     TEST_BEEP  // One beep, once (System > Beeper > Test beep)
 };
@@ -1339,6 +1343,17 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
 
                 buzzer.next_change_ms = now_ms + off_ms;
             }
+            break;
+        }
+        case BeepPattern::TTT_BOMB:
+        {
+            const uint32_t period_ms = countdown_remaining_ms / TTT_BEEP_PERIOD_DIVISOR;
+            const uint32_t on_ms = std::max<uint32_t>(std::min<uint32_t>(TTT_BEEP_ON_MS, period_ms / 2u), 10u);
+
+            buzzer.on = !buzzer.on;
+            buzzer_output(buzzer.on);
+            // Off time is worked out when the beep ends, from the time left at that moment
+            buzzer.next_change_ms = now_ms + (buzzer.on ? on_ms : std::max<uint32_t>(period_ms - on_ms, 10u));
             break;
         }
         case BeepPattern::DEFUSED:
@@ -1908,6 +1923,26 @@ static void new_bomb_code(uint32_t length)
     clear_bomb_input();
 }
 
+// TTT: linear scale from at_min (shortest bomb time) to at_max (longest bomb time)
+static uint32_t ttt_time_scale(uint32_t at_min, uint32_t at_max)
+{
+    const int32_t seconds = (int32_t) std::clamp<uint32_t>(bomb.bomb_time_ms / 1000u, TTT_BOMB_TIME_MIN_SECONDS, TTT_BOMB_TIME_MAX_SECONDS);
+    return (uint32_t) ((int32_t) at_min + (seconds - TTT_BOMB_TIME_MIN_SECONDS) * ((int32_t) at_max - (int32_t) at_min)
+                                          / (TTT_BOMB_TIME_MAX_SECONDS - TTT_BOMB_TIME_MIN_SECONDS));
+}
+
+// TTT beep volume: loudest at the shortest bomb time, quietest at the longest
+static uint32_t ttt_volume_percent()
+{
+    return ttt_time_scale(TTT_VOLUME_MAX_PERCENT, TTT_VOLUME_MIN_PERCENT);
+}
+
+// TTT defuse code length: longer bomb time = longer code, up to the CODE LEN setting
+static uint32_t ttt_defuse_length()
+{
+    return ttt_time_scale(TTT_DEFUSE_LENGTH_MIN, std::max<uint32_t>(configured_bomb_code_length, TTT_DEFUSE_LENGTH_MIN));
+}
+
 static void start_bomb_game()
 {
     bomb = BombGame{};
@@ -1932,7 +1967,7 @@ static void start_bomb_game()
 static void arm_bomb(uint32_t now_ms)
 {
     bomb.armed_ms = now_ms;
-    new_bomb_code(configured_bomb_code_length);
+    new_bomb_code(bomb.ttt ? ttt_defuse_length() : configured_bomb_code_length);
     bomb.phase = BombPhase::ARMED;
     printf("Bomb armed, defuse code %s\n", bomb.code);
 }
@@ -2035,6 +2070,7 @@ static void draw_bomb(uint32_t now_ms)
                 // Fixed line below the 1-line input, so it doesn't jump while the input is empty
                 display.set_cursor(0, 4 * display.get_font_height());
                 display.print_num("BOMB TIME %ds\n\r", bomb.bomb_time_ms / 1000u);
+                display.print_num("DEFUSE LEN %d\n\r", ttt_defuse_length());
                 display.print("KNOB SETS TIME\n\r");
             }
             // Before arming, Enter can still back out to the menu
@@ -2068,20 +2104,6 @@ static void draw_bomb(uint32_t now_ms)
     }
 }
 
-// TTT beep volume: loudest at the shortest bomb time, quietest at the longest
-static uint32_t ttt_volume_percent()
-{
-    const uint32_t seconds = std::clamp<uint32_t>(bomb.bomb_time_ms / 1000u, TTT_BOMB_TIME_MIN_SECONDS, TTT_BOMB_TIME_MAX_SECONDS);
-    return TTT_VOLUME_MAX_PERCENT - (seconds - TTT_BOMB_TIME_MIN_SECONDS) * (TTT_VOLUME_MAX_PERCENT - TTT_VOLUME_MIN_PERCENT)
-                                    / (TTT_BOMB_TIME_MAX_SECONDS - TTT_BOMB_TIME_MIN_SECONDS);
-}
-
-// Total time the OVERTIME beep pattern speeds up over (TTT starts it after the grace period)
-static uint32_t bomb_beep_total_ms()
-{
-    return bomb.ttt ? bomb.bomb_time_ms - TTT_GRACE_MS : bomb.bomb_time_ms;
-}
-
 static void update_bomb_sound(uint32_t now_ms)
 {
     // Only the TTT armed beeps use their own volume
@@ -2096,7 +2118,7 @@ static void update_bomb_sound(uint32_t now_ms)
             if (bomb.ttt && now_ms - bomb.armed_ms < TTT_GRACE_MS) {
                 stop_buzzer(); // Silent grace period after planting
             } else {
-                start_beep_pattern(BeepPattern::OVERTIME, now_ms);
+                start_beep_pattern(bomb.ttt ? BeepPattern::TTT_BOMB : BeepPattern::OVERTIME, now_ms);
             }
             break;
         case BombPhase::DEFUSED:
@@ -2270,7 +2292,7 @@ int main() {
         */
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         if (active_mode == GameMode::BOMB) {
-            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb_beep_total_ms());
+            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
         } else {
             update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
         }
