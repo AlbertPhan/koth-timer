@@ -15,6 +15,8 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <algorithm>
 
@@ -38,6 +40,7 @@ extern "C" {
 #define DISPLAY_I2C_ADDR _u(0x3C) //_u(0x3C)
 #define DISPLAY_WIDTH _u(128)
 #define DISPLAY_HEIGHT _u(64)
+#define DISPLAY_CHARS_PER_LINE 16
 // press_start_2p font: 16 characters per line, 8 lines. Keep menu labels + values within 16 chars.
 
 // Pins
@@ -86,8 +89,20 @@ extern "C" {
 #define WIN_TIME_STEP_SECONDS 10
 #define DEFAULT_WIN_TIME 120 // Time to hold to win round
 
+// Bomb defuse
+#define BOMB_CODE_LENGTH_MIN 4
+#define BOMB_CODE_LENGTH_MAX 20
+#define BOMB_CODE_LENGTH_STEP 1
+#define DEFAULT_BOMB_CODE_LENGTH 12
+#define BOMB_TIME_MIN_SECONDS 10
+#define BOMB_TIME_MAX_SECONDS 300
+#define BOMB_TIME_STEP_SECONDS 10
+#define DEFAULT_BOMB_TIME 60
+#define BOMB_WRONG_CODE_MS 1000 // How long "WRONG CODE" shows before the input clears
+
 #define ROUND_START_TIME 10 // Time for the round start countdown
 #define ROUND_START_END_BEEP_DURATION 2000 // Duration of the round start end beep in milliseconds
+#define ROUND_START_GO_FLASH_MS 250 // Green flash interval on the LEDs when the countdown reaches 0 (lasts ROUND_START_END_BEEP_DURATION)
 #define OVERTIME_MS 20000 // Time losing team has to cap during overtime
 
 #define FLASH_TIME_MS 500 // Time between flashing
@@ -272,9 +287,9 @@ enum MenuItemID
     ITEM_NONE,
     KOTH_ROUND_TIME,
     KOTH_WIN_TIME,
-    BOMB_ROUND_TIME,
-    BOMB_COUNTDOWN_TIME,
-    BOMB_DEFUSE_TIME,
+    BOMB_CODE_LENGTH,
+    BOMB_TIME,
+    BOMB_ARM,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
 };
@@ -319,9 +334,11 @@ MenuItem classic_koth_menu_items[] = {
 };
 MenuScreen classic_koth_menu_screen("CLASSIC KOTH", classic_koth_menu_items);
 
-// Bomb Defuse menu (not implemented yet)
+// Bomb Defuse menu
 MenuItem bomb_defuse_menu_items[] = {
-    MenuItem("COMING SOON", ACTION),
+    MenuItem("ARM BOMB", ACTION, BOMB_ARM),
+    MenuItem("CODE LEN", EDIT_VALUE, BOMB_CODE_LENGTH),
+    MenuItem("BOMB TIME", EDIT_VALUE, BOMB_TIME),
     MenuItem("BACK", BACK),
 };
 MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
@@ -356,8 +373,12 @@ bool menu_editing = false;
 bool numpad_test_active = false;
 char numpad_test_last_key = '-';
 uint32_t numpad_test_press_count = 0;
+
+// Game settings (edited from the menus)
 uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
+uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
+uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 
 uint8_t btn_new_state[NUM_BUTTONS];
 absolute_time_t btn_poll_time;
@@ -419,6 +440,43 @@ struct KothGame
 KothGame game;
 bool round_start_requested = false; // Set by the menu, handled by the main loop
 
+// ---------------------------------------------------------------------------
+// Bomb defuse game state
+// ---------------------------------------------------------------------------
+
+enum class BombPhase
+{
+    IDLE,
+    ARMED,    // Counting down, waiting for the code
+    DEFUSED,
+    EXPLODED
+};
+
+struct BombGame
+{
+    BombPhase phase = BombPhase::IDLE;
+    char code[BOMB_CODE_LENGTH_MAX + 1] = {};  // Code to type, shown on screen
+    char input[BOMB_CODE_LENGTH_MAX + 1] = {}; // Digits typed so far
+    uint8_t code_length = 0;
+    uint8_t input_length = 0;
+    uint32_t armed_ms = 0;
+    uint32_t bomb_time_ms = 0;
+    uint32_t defused_remaining_ms = 0;
+    uint32_t wrong_code_until_ms = 0; // Non-zero while "WRONG CODE" is showing
+    bool end_sound_played = false;
+};
+
+BombGame bomb;
+bool bomb_arm_requested = false; // Set by the menu, handled by the main loop
+
+enum class GameMode
+{
+    KOTH,
+    BOMB
+};
+
+GameMode active_mode = GameMode::KOTH;
+
 static MenuItem& selected_menu_item()
 {
     return current_menu_screen->items[current_menu_index];
@@ -430,13 +488,30 @@ static void open_menu(MenuScreen* screen)
     current_menu_index = 0;
 }
 
-// Returns the setting an EDIT_VALUE item controls, or nullptr if it has none.
-static uint32_t* menu_value_ptr(MenuItemID id)
+// An editable setting: the value plus its range and display unit.
+struct MenuValue
 {
+    uint32_t* value;
+    uint32_t min;
+    uint32_t max;
+    uint32_t step;
+    const char* unit;
+};
+
+// Returns the setting an EDIT_VALUE item controls, or nullptr if it has none.
+static const MenuValue* menu_value(MenuItemID id)
+{
+    static const MenuValue koth_round_time = {&configured_round_time_seconds, ROUND_TIME_MIN_SECONDS, ROUND_TIME_MAX_SECONDS, ROUND_TIME_STEP_SECONDS, "s"};
+    static const MenuValue koth_win_time = {&configured_win_time_seconds, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS, "s"};
+    static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
+    static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
+
     switch (id) {
-        case KOTH_ROUND_TIME: return &configured_round_time_seconds;
-        case KOTH_WIN_TIME:   return &configured_win_time_seconds;
-        default:              return nullptr;
+        case KOTH_ROUND_TIME:  return &koth_round_time;
+        case KOTH_WIN_TIME:    return &koth_win_time;
+        case BOMB_CODE_LENGTH: return &bomb_code_length;
+        case BOMB_TIME:        return &bomb_time;
+        default:               return nullptr;
     }
 }
 
@@ -472,11 +547,12 @@ void draw_menu()
         display.print("EDITING\n\r");
         display.print(selected.display_name);
         display.print("\n\r");
-        uint32_t* value = menu_value_ptr(selected.item_id);
-        if (value) {
+        const MenuValue* setting = menu_value(selected.item_id);
+        if (setting) {
             display.print("VALUE: ");
-            display.print_num("%d", *value);
-            display.print("s\n\r");
+            display.print_num("%d", *setting->value);
+            display.print(setting->unit);
+            display.print("\n\r");
         }
         display.print("\n\rENTER TO SAVE");
         return;
@@ -494,11 +570,11 @@ void draw_menu()
         display.print(item.display_name);
 
         if (item.item_type == EDIT_VALUE) {
-            uint32_t* value = menu_value_ptr(item.item_id);
-            if (value) {
+            const MenuValue* setting = menu_value(item.item_id);
+            if (setting) {
                 display.print(" ");
-                display.print_num("%d", *value);
-                display.print("s");
+                display.print_num("%d", *setting->value);
+                display.print(setting->unit);
             }
         }
         display.print("\n\r");
@@ -535,10 +611,14 @@ static void start_editing()
 }
 
 // Maps a raw pot reading onto min..max in step increments.
+// The pot range is split into equal bins, one per value, so min and max are as easy to hit as any other value.
 static uint32_t pot_to_value(uint16_t raw, uint32_t min_value, uint32_t max_value, uint32_t step)
 {
-    uint32_t step_count = (max_value - min_value) / step;
-    uint32_t selected_step = ((uint32_t) raw * step_count) / 4095u;
+    uint32_t value_count = (max_value - min_value) / step + 1;
+    uint32_t selected_step = ((uint32_t) raw * value_count) / 4096u;
+    if (selected_step >= value_count) {
+        selected_step = value_count - 1;
+    }
     return min_value + selected_step * step;
 }
 
@@ -568,12 +648,9 @@ void handle_menu()
             edit_pot_engaged = true;
         }
 
-        if (edit_pot_engaged) {
-            if (selected.item_id == KOTH_ROUND_TIME) {
-                configured_round_time_seconds = pot_to_value(raw, ROUND_TIME_MIN_SECONDS, ROUND_TIME_MAX_SECONDS, ROUND_TIME_STEP_SECONDS);
-            } else if (selected.item_id == KOTH_WIN_TIME) {
-                configured_win_time_seconds = pot_to_value(raw, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS);
-            } // Add more editing cases here eg bomb defuse time, bomb countdown time, etc.
+        const MenuValue* setting = menu_value(selected.item_id);
+        if (edit_pot_engaged && setting) {
+            *setting->value = pot_to_value(raw, setting->min, setting->max, setting->step);
         }
 
         if (btn_pressed[BUTTON_ENTER]) {
@@ -587,6 +664,7 @@ void handle_menu()
         switch (selected.item_type) {
             case START_GAME:
                 printf("Selected GAME START\n");
+                active_mode = GameMode::KOTH;
                 round_start_requested = true;
                 menu_active = false;
                 break;
@@ -607,7 +685,7 @@ void handle_menu()
                 break;
 
             case EDIT_VALUE:
-                if (menu_value_ptr(selected.item_id)) {
+                if (menu_value(selected.item_id)) {
                     start_editing();
                 }
                 break;
@@ -616,6 +694,11 @@ void handle_menu()
                 if (selected.item_id == ENTER_BOOTLOADER) {
                     printf("Entering bootloader\n");
                     reset_usb_boot(0, 0);
+                } else if (selected.item_id == BOMB_ARM) {
+                    printf("Arming bomb\n");
+                    active_mode = GameMode::BOMB;
+                    bomb_arm_requested = true;
+                    menu_active = false;
                 } else if (selected.item_id == NUMPAD_TEST) {
                     numpad_test_active = true;
                     numpad_test_last_key = '-';
@@ -644,7 +727,8 @@ enum class BeepPattern {
     TRIPLE_ONE_HZ,
     START_GAME,
     GAME_OVER,
-    OVERTIME
+    OVERTIME,  // Beeps speed up from 1 Hz to 7 Hz as the countdown runs out
+    DEFUSED    // Three quick beeps, once
 };
 
 struct BuzzerState {
@@ -696,8 +780,8 @@ static void stop_buzzer() {
     buzzer_output(false);
 }
 
-static void update_buzzer(uint32_t now_ms,uint32_t overtime_remaining_ms) {
-    static uint32_t overtime_max_ms = OVERTIME_MS;
+// countdown_remaining_ms / countdown_total_ms drive how fast the OVERTIME pattern beeps.
+static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint32_t countdown_total_ms) {
     if (buzzer.pattern == BeepPattern::NONE) {
         return;
     }
@@ -785,27 +869,27 @@ static void update_buzzer(uint32_t now_ms,uint32_t overtime_remaining_ms) {
             }
             break;
         case BeepPattern::START_GAME:
-            // 1 Hz pattern for ROUND_START_TIME seconds, then ROUND_START_END_BEEP_DURATION seconds ON
+            // Times are added to the previous change time (not now_ms) so loop delays don't accumulate
+            // and the beeps stay locked to the LED countdown.
+            // One short beep per second left (ROUND_START_TIME beeps), then a solid tone for
+            // ROUND_START_END_BEEP_DURATION starting exactly when the countdown reaches 0.
             if (buzzer.beep_count < ROUND_START_TIME) {
 
                 buzzer.on = !buzzer.on;
                 buzzer_output(buzzer.on);
 
                 if (buzzer.on) {
-                    buzzer.next_change_ms = now_ms + 100;
+                    buzzer.next_change_ms += 100;
                 } else {
                     buzzer.beep_count++;
-
-                    if (buzzer.beep_count < ROUND_START_TIME) {
-                        buzzer.next_change_ms = now_ms + 900;
-                    } else {
-                        // Finished ROUND_START_TIME beeps, turn ON solid for ROUND_START_END_BEEP_DURATION seconds
-                        buzzer.on = true;
-                        buzzer_output(true);
-                        buzzer.next_change_ms = now_ms + ROUND_START_END_BEEP_DURATION;
-                    }
+                    buzzer.next_change_ms += 900; // Rest of the second
                 }
 
+            } else if (!buzzer.on) {
+                // Countdown reached 0: start the solid tone
+                buzzer.on = true;
+                buzzer_output(true);
+                buzzer.next_change_ms += ROUND_START_END_BEEP_DURATION;
             } else {
                 // Finished ROUND_START_END_BEEP_DURATION second solid tone
                 buzzer.on = false;
@@ -829,7 +913,7 @@ static void update_buzzer(uint32_t now_ms,uint32_t overtime_remaining_ms) {
             break;
         case BeepPattern::OVERTIME:
         {
-            float remaining_ratio = (float)overtime_remaining_ms / overtime_max_ms;
+            float remaining_ratio = (float)countdown_remaining_ms / countdown_total_ms;
 
             remaining_ratio = std::clamp(
                 remaining_ratio, 0.0f, 1.0f
@@ -861,6 +945,21 @@ static void update_buzzer(uint32_t now_ms,uint32_t overtime_remaining_ms) {
             }
             break;
         }
+        case BeepPattern::DEFUSED:
+            buzzer.on = !buzzer.on;
+            buzzer_output(buzzer.on);
+
+            if (buzzer.on) {
+                buzzer.next_change_ms = now_ms + 80;
+            } else {
+                buzzer.beep_count++;
+                if (buzzer.beep_count < 3) {
+                    buzzer.next_change_ms = now_ms + 80;
+                } else {
+                    buzzer.pattern = BeepPattern::NONE;
+                }
+            }
+            break;
         case BeepPattern::NONE:
             break;
     }
@@ -1019,16 +1118,20 @@ static void render_rope(uint32_t blue_color, uint32_t red_color,
 
     const int timer_distance = (int) (round_progress * center);
 
-    int round_start_depleted_distance = 0;
+    // Countdown drains in whole-second chunks: full bar at 10s left, 1/10 bar at 1s left.
+    int round_start_lit_distance = 0;
     if (round_start_active && round_start_duration_ms > 0u) {
         uint32_t round_start_elapsed_ms = now_ms - round_start_countdown_ms;
         if (round_start_elapsed_ms < round_start_duration_ms) {
-            float round_start_progress =
-                (float) round_start_elapsed_ms / (float) round_start_duration_ms;
-            round_start_depleted_distance =
-                (int) (round_start_progress * center);
+            uint32_t total_seconds = round_start_duration_ms / 1000u;
+            uint32_t seconds_left = total_seconds - round_start_elapsed_ms / 1000u;
+            round_start_lit_distance = (int) ((seconds_left * center) / total_seconds);
         }
     }
+
+    // When the countdown hits 0, the whole bar flashes green while the start tone plays.
+    const bool round_go_flash = round_active &&
+        (now_ms - round_start_ms) < ROUND_START_END_BEEP_DURATION;
 
     // Calculate a separate phase for the slower winning pattern
     float winning_phase = 0.0f;
@@ -1072,10 +1175,8 @@ static void render_rope(uint32_t blue_color, uint32_t red_color,
             } else {
                 distance_from_center = pixel_index - center + 1;
             }
-            const int round_start_lit_distance =
-                center - round_start_depleted_distance;
             if (distance_from_center <= round_start_lit_distance) {
-                pixel_color = round_timer_color;
+                pixel_color = red_color;
             }
         }
 
@@ -1227,6 +1328,11 @@ static void render_rope(uint32_t blue_color, uint32_t red_color,
             }
         }
 
+        // Countdown just finished: flash the whole bar green, overriding everything else
+        if (round_go_flash) {
+            pixel_color = ((now_ms / ROUND_START_GO_FLASH_MS) % 2u == 0u) ? round_timer_color : 0u;
+        }
+
         put_pixel(pixel_color);
     }
 }
@@ -1367,6 +1473,156 @@ static void update_koth_game(uint32_t now_ms, uint32_t dt_ms, bool blue_held, bo
 }
 
 
+// ---------------------------------------------------------------------------
+// Bomb defuse game logic
+//   Arming shows a random code of configured_bomb_code_length digits.
+//   Type the code on the numpad before the bomb timer runs out to defuse it.
+//   * clears the typed input. A full wrong code shows "WRONG CODE" briefly, then clears.
+// ---------------------------------------------------------------------------
+
+static void arm_bomb(uint32_t now_ms)
+{
+    bomb = BombGame{};
+    bomb.code_length = (uint8_t) configured_bomb_code_length;
+    bomb.bomb_time_ms = configured_bomb_time_seconds * 1000u;
+    bomb.armed_ms = now_ms;
+
+    // Seeded from the microsecond timer when Enter was pressed, so each code is different
+    srand(time_us_32());
+    for (uint8_t i = 0; i < bomb.code_length; i++) {
+        bomb.code[i] = (char) ('0' + rand() % 10);
+    }
+    bomb.code[bomb.code_length] = '\0';
+
+    bomb.phase = BombPhase::ARMED;
+    stop_buzzer();
+    printf("Bomb armed, code %s\n", bomb.code);
+}
+
+static uint32_t bomb_remaining_ms(uint32_t now_ms)
+{
+    uint32_t elapsed_ms = now_ms - bomb.armed_ms;
+    return elapsed_ms < bomb.bomb_time_ms ? bomb.bomb_time_ms - elapsed_ms : 0;
+}
+
+static void clear_bomb_input()
+{
+    bomb.input_length = 0;
+    bomb.input[0] = '\0';
+}
+
+// key is the numpad key pressed this loop, or 0
+static void update_bomb(uint32_t now_ms, char key)
+{
+    if (bomb.phase != BombPhase::ARMED) {
+        return;
+    }
+
+    if (bomb_remaining_ms(now_ms) == 0) {
+        bomb.phase = BombPhase::EXPLODED;
+        return;
+    }
+
+    // Wrong code showing: ignore keys until it clears
+    if (bomb.wrong_code_until_ms != 0) {
+        if (now_ms < bomb.wrong_code_until_ms) {
+            return;
+        }
+        bomb.wrong_code_until_ms = 0;
+        clear_bomb_input();
+    }
+
+    if (key == '*') {
+        clear_bomb_input();
+    } else if (key >= '0' && key <= '9' && bomb.input_length < bomb.code_length) {
+        bomb.input[bomb.input_length++] = key;
+        bomb.input[bomb.input_length] = '\0';
+
+        if (bomb.input_length == bomb.code_length) {
+            if (strcmp(bomb.input, bomb.code) == 0) {
+                bomb.phase = BombPhase::DEFUSED;
+                bomb.defused_remaining_ms = bomb_remaining_ms(now_ms);
+            } else {
+                bomb.wrong_code_until_ms = now_ms + BOMB_WRONG_CODE_MS;
+            }
+        }
+    }
+}
+
+// Prints text in 16 character lines (the display width)
+static void print_wrapped(const char* text)
+{
+    char line[DISPLAY_CHARS_PER_LINE + 1];
+    size_t length = strlen(text);
+    for (size_t start = 0; start < length; start += DISPLAY_CHARS_PER_LINE) {
+        size_t count = std::min((size_t) DISPLAY_CHARS_PER_LINE, length - start);
+        memcpy(line, text + start, count);
+        line[count] = '\0';
+        display.print(line);
+        display.print("\n\r");
+    }
+}
+
+static void draw_bomb(uint32_t now_ms)
+{
+    switch (bomb.phase) {
+        case BombPhase::IDLE:
+            break;
+
+        case BombPhase::ARMED:
+        {
+            uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
+            display.print_num("BOMB ARMED %ds\n\r", seconds_left);
+            display.print("CODE:\n\r");
+            print_wrapped(bomb.code);
+            if (bomb.wrong_code_until_ms != 0) {
+                display.print("WRONG CODE!\n\r");
+            } else {
+                display.print("INPUT: * CLEARS\n\r");
+            }
+            print_wrapped(bomb.input);
+            break;
+        }
+
+        case BombPhase::DEFUSED:
+            display.print("BOMB DEFUSED!\n\r\n\r");
+            display.print_num("%ds LEFT\n\r\n\r", (bomb.defused_remaining_ms + 999u) / 1000u);
+            display.print("ENTER FOR MENU");
+            break;
+
+        case BombPhase::EXPLODED:
+            display.print("BOOM!\n\r\n\r");
+            display.print("BOMB EXPLODED\n\r\n\r");
+            display.print("ENTER FOR MENU");
+            break;
+    }
+}
+
+static void update_bomb_sound(uint32_t now_ms)
+{
+    switch (bomb.phase) {
+        case BombPhase::IDLE:
+            stop_buzzer();
+            break;
+        case BombPhase::ARMED:
+            start_beep_pattern(BeepPattern::OVERTIME, now_ms);
+            break;
+        case BombPhase::DEFUSED:
+            if (!bomb.end_sound_played) {
+                play_beep_pattern_once(BeepPattern::DEFUSED, now_ms);
+                bomb.end_sound_played = true;
+            }
+            break;
+        case BombPhase::EXPLODED:
+            if (!bomb.end_sound_played) {
+                play_beep_pattern_once(BeepPattern::GAME_OVER, now_ms);
+                bomb.end_sound_played = true;
+            }
+            break;
+    }
+}
+
+
 int main() {
     stdio_init_all();
 
@@ -1463,7 +1719,11 @@ int main() {
         At end of round, the winning team colours will flash.
         */
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-        update_buzzer(now_ms, game.overtime_end_time_ms - now_ms);
+        if (active_mode == GameMode::BOMB) {
+            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
+        } else {
+            update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
+        }
         const uint32_t dt_ms = now_ms - last_update_ms;
         last_update_ms = now_ms;
 
@@ -1536,10 +1796,22 @@ int main() {
 
         if (round_start_requested) {
             round_start_requested = false;
+            bomb = BombGame{};
             start_new_koth_round(now_ms);
+        }
+        if (bomb_arm_requested) {
+            bomb_arm_requested = false;
+            game = KothGame{}; // Stop any KOTH game; its LEDs go dark while the bomb runs
+            arm_bomb(now_ms);
         }
 
         update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
+
+        // Numpad keys go to the bomb only while its screen is showing
+        update_bomb(now_ms, menu_active ? 0 : numpad_get_key());
+        if (!menu_active && active_mode == GameMode::BOMB) {
+            draw_bomb(now_ms);
+        }
 
         // Read-only views of the game phase for rendering and sound
         const bool round_start_active = game.phase == GamePhase::COUNTDOWN;
@@ -1613,7 +1885,9 @@ int main() {
         // Testing Round active = 1 hz beep
         // During overtime: Only play the capping sound if the non leading team is capping
         // For Blue Capping use DOUBLE_ONE_HZ beep pattern, for Red Capping use TRIPLE_ONE_HZ beep pattern
-        if((blue_capping && (!game.blue_leading && overtime_active))){
+        if (active_mode == GameMode::BOMB) {
+            update_bomb_sound(now_ms);
+        } else if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
         } else if((red_capping && (!game.red_leading && overtime_active))){
             start_beep_pattern(BeepPattern::TRIPLE_ONE_HZ,now_ms);

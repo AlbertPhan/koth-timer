@@ -19,22 +19,23 @@ TODOs
 [x] Create code to read numpad (multiplexing)
 [x] Press * to move Up a menu item
 [x] Press # to move Down a menu item
+[] Make 0 do the same as Enter but disable that during any menus or gamemodes that might use it
 
 
 Gamemodes:
-[] Add a bomb defuse mode.
-    [] Editable settings
-        [] Length of Code 4-20(default 12)
-        [] Bomb Time - 10-300 seconds (10s increments)
-    [] Arm bomb Option on menu. Pressing Enter Arms Bomb
-    [] Press Code on screen to disarm.
-        [] Your code you pressed will show up in order.
-        [] Press * to restart code input
-    [] Use similar overtime from koth beeping tones that get faster as bomb is about to explode
-    [] For now do not use LEDS for this gamemode
+[x] Add a bomb defuse mode.
+    [x] Editable settings
+        [x] Length of Code 4-20(default 12)
+        [x] Bomb Time - 10-300 seconds (10s increments)
+    [x] Arm bomb Option on menu. Pressing Enter Arms Bomb
+    [x] Press Code on screen to disarm.
+        [x] Your code you pressed will show up in order.
+        [x] Press * to restart code input
+    [x] Use similar overtime from koth beeping tones that get faster as bomb is about to explode
+    [x] For now do not use LEDS for this gamemode
 
 
-[] Create a more expandable menu system
+[x] Create a more expandable menu system
     [] For example
     Top layer menu
     - Choose game mode
@@ -61,7 +62,8 @@ Gamemodes:
 
 
 [] Added debug info back into screen during gameplay
-[] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
+[x] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
+[] At bottom of screen show the button controls (*: [UP arrow] 0: Enter #: [DOWN arrow]). During the bomb mode, show (*: Clears Input)
 
 Refactoring to do
 [x] Have a game state machine instead of state flags.
