@@ -583,9 +583,11 @@ void handle_menu()
         return;
     }
 
-    if (btn_pressed[BUTTON_BLUE]) {
+    // Navigation: numpad * moves up and # moves down; blue/red buttons still work too
+    char key = numpad_get_key();
+    if (btn_pressed[BUTTON_BLUE] || key == '#') {
         menu_next();
-    } else if (btn_pressed[BUTTON_RED]) {
+    } else if (btn_pressed[BUTTON_RED] || key == '*') {
         menu_prev();
     }
 }

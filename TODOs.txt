@@ -16,9 +16,9 @@ TODOs
     Col 1 - GP21
     Col 2 - GP22
 
-[] Create code to read numpad (multiplexing)
-[] Press * to move Up a menu item
-[] Press # to move Down a menu item
+[x] Create code to read numpad (multiplexing)
+[x] Press * to move Up a menu item
+[x] Press # to move Down a menu item
 
 
 Gamemodes:
