@@ -327,6 +327,7 @@ enum MenuItemID
     BOMB_CODE_LENGTH,
     BOMB_TIME,
     BOMB_ARM,
+    BOMB_SHOW_TIME,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
     LED_TEST,
@@ -381,6 +382,7 @@ MenuItem bomb_defuse_menu_items[] = {
     MenuItem("ARM BOMB", ACTION, BOMB_ARM),
     MenuItem("CODE LEN", EDIT_VALUE, BOMB_CODE_LENGTH),
     MenuItem("BOMB TIME", EDIT_VALUE, BOMB_TIME),
+    MenuItem("SHOW TIME", TOGGLE, BOMB_SHOW_TIME),
     MenuItem("BACK", BACK),
 };
 MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
@@ -433,6 +435,7 @@ uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
 uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
+uint32_t configured_bomb_show_time = 0; // TOGGLE: show seconds left on the armed screen
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
 
@@ -587,6 +590,7 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue koth_round_time = {&configured_round_time_seconds, ROUND_TIME_MIN_SECONDS, ROUND_TIME_MAX_SECONDS, ROUND_TIME_STEP_SECONDS, "s"};
     static const MenuValue koth_win_time = {&configured_win_time_seconds, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS, "s"};
     static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
+    static const MenuValue bomb_show_time = {&configured_bomb_show_time, 0, 1, 1, ""};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
@@ -597,6 +601,7 @@ static const MenuValue* menu_value(MenuItemID id)
         case KOTH_WIN_TIME:    return &koth_win_time;
         case BOMB_CODE_LENGTH: return &bomb_code_length;
         case BOMB_TIME:        return &bomb_time;
+        case BOMB_SHOW_TIME:   return &bomb_show_time;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
@@ -1901,7 +1906,11 @@ static void draw_bomb(uint32_t now_ms)
         case BombPhase::ARMED:
         {
             uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
-            display.print("BOMB ARMED\n\r");
+            if (configured_bomb_show_time) {
+                display.print_num("BOMB ARMED %ds\n\r", seconds_left);
+            } else {
+                display.print("BOMB ARMED\n\r");
+            }
             display.print("CODE:\n\r");
             print_wrapped(bomb.code);
             if (bomb.wrong_code_until_ms != 0) {
@@ -1915,16 +1924,22 @@ static void draw_bomb(uint32_t now_ms)
         }
 
         case BombPhase::DEFUSED:
-            display.print("BOMB DEFUSED!\n\r\n\r");
         {
-            char time_left[DISPLAY_CHARS_PER_LINE + 1];
-            snprintf(time_left, sizeof(time_left), "%lu.%03lus LEFT",
+            const uint32_t taken_ms = bomb.bomb_time_ms - bomb.defused_remaining_ms;
+            char line[DISPLAY_CHARS_PER_LINE + 1];
+            display.print("BOMB DEFUSED!\n\r\n\r");
+            snprintf(line, sizeof(line), "%lu.%03lus LEFT",
                      (unsigned long) (bomb.defused_remaining_ms / 1000u),
                      (unsigned long) (bomb.defused_remaining_ms % 1000u));
-            display.print(time_left);
+            display.print(line);
+            display.print("\n\r\n\rTIME TAKEN:\n\r");
+            snprintf(line, sizeof(line), "%lu.%03lus",
+                     (unsigned long) (taken_ms / 1000u),
+                     (unsigned long) (taken_ms % 1000u));
+            display.print(line);
             draw_controls_text("0/ENTER: MENU");
-        }
             break;
+        }
 
         case BombPhase::EXPLODED:
             display.print("BOOM!\n\r\n\r");
