@@ -125,6 +125,14 @@ extern "C" {
 #define BOMB_TIME_STEP_SECONDS 10
 #define DEFAULT_BOMB_TIME 60
 #define BOMB_WRONG_CODE_MS 1000 // How long "WRONG CODE" shows before the input clears
+// TTT mode: the bomb time is set with the pot while arming, and beeps get quieter for longer times
+#define TTT_BOMB_TIME_MIN_SECONDS 45
+#define TTT_BOMB_TIME_MAX_SECONDS 300
+#define TTT_BOMB_TIME_STEP_SECONDS 5
+#define TTT_ARM_LENGTH_MAX 16 // One line, leaving room for the bomb time lines
+#define TTT_GRACE_MS 5000     // No beeping for this long after planting
+#define TTT_VOLUME_MAX_PERCENT 50 // At the shortest bomb time
+#define TTT_VOLUME_MIN_PERCENT 20 // At the longest bomb time
 
 #define ROUND_START_TIME 10 // Time for the round start countdown
 #define ROUND_START_END_BEEP_DURATION 2000 // Duration of the round start end beep in milliseconds
@@ -330,6 +338,7 @@ enum MenuItemID
     BOMB_TIME,
     BOMB_START,
     BOMB_SHOW_TIME,
+    BOMB_TTT_MODE,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
     LED_TEST,
@@ -386,6 +395,7 @@ MenuItem bomb_defuse_menu_items[] = {
     MenuItem("CODE LEN", EDIT_VALUE, BOMB_CODE_LENGTH),
     MenuItem("BOMB TIME", EDIT_VALUE, BOMB_TIME),
     MenuItem("SHOW TIME", TOGGLE, BOMB_SHOW_TIME),
+    MenuItem("TTT MODE", TOGGLE, BOMB_TTT_MODE),
     MenuItem("BACK", BACK),
 };
 MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
@@ -440,6 +450,7 @@ uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
 uint32_t configured_bomb_arm_length = DEFAULT_BOMB_ARM_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 uint32_t configured_bomb_show_time = 0; // TOGGLE: show seconds left on the armed screen
+uint32_t configured_bomb_ttt_mode = 0;  // TOGGLE: TTT-style bomb (pot sets the time while arming)
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
 
@@ -554,6 +565,7 @@ struct BombGame
     uint32_t defused_remaining_ms = 0;
     uint32_t wrong_code_until_ms = 0; // Non-zero while "WRONG CODE" is showing
     bool end_sound_played = false;
+    bool ttt = false; // TTT mode for this game
 };
 
 BombGame bomb;
@@ -597,6 +609,7 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue bomb_arm_length = {&configured_bomb_arm_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_show_time = {&configured_bomb_show_time, 0, 1, 1, ""};
+    static const MenuValue bomb_ttt_mode = {&configured_bomb_ttt_mode, 0, 1, 1, ""};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
@@ -609,6 +622,7 @@ static const MenuValue* menu_value(MenuItemID id)
         case BOMB_ARM_LENGTH:  return &bomb_arm_length;
         case BOMB_TIME:        return &bomb_time;
         case BOMB_SHOW_TIME:   return &bomb_show_time;
+        case BOMB_TTT_MODE:    return &bomb_ttt_mode;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
@@ -1065,6 +1079,7 @@ static BuzzerState buzzer;
 // LOW/MEDIUM tone: PWM runs at the tone frequency with up to 50% duty (scaled by volume), mixing that
 //                  tone with the active buzzer's built-in one.
 static uint16_t buzzer_pwm_wrap = 0;
+static uint32_t buzzer_volume_override_percent = 0; // Non-zero replaces the VOLUME setting (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
 static void buzzer_set_pwm_freq(uint32_t freq_hz) {
@@ -1116,9 +1131,11 @@ static void buzzer_output(bool on) {
     uint32_t level = 0;
     if (on && configured_beeper_enabled) {
         const uint32_t full = (uint32_t) buzzer_pwm_wrap + 1u;
+        const uint32_t volume_percent = buzzer_volume_override_percent ? buzzer_volume_override_percent
+                                                                       : configured_beeper_volume_percent;
         level = tone_on
-            ? full * configured_beeper_volume_percent / 200u  // up to 50% duty square wave
-            : full * configured_beeper_volume_percent / 100u;
+            ? full * volume_percent / 200u  // up to 50% duty square wave
+            : full * volume_percent / 100u;
     }
     pwm_set_gpio_level(BUZZER_PIN, (uint16_t) std::min<uint32_t>(level, 0xFFFFu));
 }
@@ -1869,6 +1886,8 @@ static void update_koth_game(uint32_t now_ms, uint32_t dt_ms, bool blue_held, bo
 //   the timer starts and a defuse code of configured_bomb_code_length digits is shown.
 //   Type the defuse code before the bomb timer runs out to defuse it.
 //   * clears the typed input. A full wrong code shows "WRONG CODE" briefly, then clears.
+//   TTT mode: while arming, the pot sets the bomb time (45-300 s). Once planted there is a
+//   silent grace period, then the beeps speed up; longer times beep more quietly.
 // ---------------------------------------------------------------------------
 
 static void clear_bomb_input()
@@ -1896,7 +1915,14 @@ static void start_bomb_game()
 
     // Seeded from the microsecond timer when START GAME was pressed, so each code is different
     srand(time_us_32());
-    new_bomb_code(configured_bomb_arm_length);
+    bomb.ttt = configured_bomb_ttt_mode != 0;
+    if (bomb.ttt) {
+        new_bomb_code(std::min<uint32_t>(configured_bomb_arm_length, TTT_ARM_LENGTH_MAX));
+        start_pot_edit(); // Seeds the pot filter
+        bomb.bomb_time_ms = TTT_BOMB_TIME_MIN_SECONDS * 1000u;
+    } else {
+        new_bomb_code(configured_bomb_arm_length);
+    }
 
     bomb.phase = BombPhase::ARMING;
     stop_buzzer();
@@ -1922,6 +1948,13 @@ static void update_bomb(uint32_t now_ms, char key)
 {
     if (bomb.phase != BombPhase::ARMING && bomb.phase != BombPhase::ARMED) {
         return;
+    }
+
+    // TTT: the pot picks the bomb time until the arm code is entered
+    if (bomb.phase == BombPhase::ARMING && bomb.ttt) {
+        bomb.bomb_time_ms = 1000u * pot_to_value(read_pot_filtered(), bomb.bomb_time_ms / 1000u,
+                                                 TTT_BOMB_TIME_MIN_SECONDS, TTT_BOMB_TIME_MAX_SECONDS,
+                                                 TTT_BOMB_TIME_STEP_SECONDS);
     }
 
     if (bomb.phase == BombPhase::ARMED && bomb_remaining_ms(now_ms) == 0) {
@@ -1982,13 +2015,15 @@ static void draw_bomb(uint32_t now_ms)
             const bool arming = bomb.phase == BombPhase::ARMING;
             uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
             if (arming) {
-                display.print("ARM THE BOMB\n\r");
-            } else if (configured_bomb_show_time) {
-                display.print_num("BOMB ARMED %ds\n\r", seconds_left);
+                display.print("ARM CODE:\n\r");
             } else {
-                display.print("BOMB ARMED\n\r");
+                if (configured_bomb_show_time) {
+                    display.print_num("BOMB ARMED %ds\n\r", seconds_left);
+                } else {
+                    display.print("BOMB ARMED\n\r");
+                }
+                display.print("CODE:\n\r");
             }
-            display.print("CODE:\n\r");
             print_wrapped(bomb.code);
             if (bomb.wrong_code_until_ms != 0) {
                 display.print("WRONG CODE!\n\r");
@@ -1996,6 +2031,12 @@ static void draw_bomb(uint32_t now_ms)
                 display.print("INPUT:\n\r");
             }
             print_wrapped(bomb.input);
+            if (arming && bomb.ttt) {
+                // Fixed line below the 1-line input, so it doesn't jump while the input is empty
+                display.set_cursor(0, 4 * display.get_font_height());
+                display.print_num("BOMB TIME %ds\n\r", bomb.bomb_time_ms / 1000u);
+                display.print("KNOB SETS TIME\n\r");
+            }
             // Before arming, Enter can still back out to the menu
             draw_controls_text(arming ? "*:CLR ENT:CANCEL" : "*: CLEARS INPUT");
             break;
@@ -2027,15 +2068,36 @@ static void draw_bomb(uint32_t now_ms)
     }
 }
 
+// TTT beep volume: loudest at the shortest bomb time, quietest at the longest
+static uint32_t ttt_volume_percent()
+{
+    const uint32_t seconds = std::clamp<uint32_t>(bomb.bomb_time_ms / 1000u, TTT_BOMB_TIME_MIN_SECONDS, TTT_BOMB_TIME_MAX_SECONDS);
+    return TTT_VOLUME_MAX_PERCENT - (seconds - TTT_BOMB_TIME_MIN_SECONDS) * (TTT_VOLUME_MAX_PERCENT - TTT_VOLUME_MIN_PERCENT)
+                                    / (TTT_BOMB_TIME_MAX_SECONDS - TTT_BOMB_TIME_MIN_SECONDS);
+}
+
+// Total time the OVERTIME beep pattern speeds up over (TTT starts it after the grace period)
+static uint32_t bomb_beep_total_ms()
+{
+    return bomb.ttt ? bomb.bomb_time_ms - TTT_GRACE_MS : bomb.bomb_time_ms;
+}
+
 static void update_bomb_sound(uint32_t now_ms)
 {
+    // Only the TTT armed beeps use their own volume
+    buzzer_volume_override_percent = (bomb.ttt && bomb.phase == BombPhase::ARMED) ? ttt_volume_percent() : 0;
+
     switch (bomb.phase) {
         case BombPhase::IDLE:
         case BombPhase::ARMING:
             stop_buzzer();
             break;
         case BombPhase::ARMED:
-            start_beep_pattern(BeepPattern::OVERTIME, now_ms);
+            if (bomb.ttt && now_ms - bomb.armed_ms < TTT_GRACE_MS) {
+                stop_buzzer(); // Silent grace period after planting
+            } else {
+                start_beep_pattern(BeepPattern::OVERTIME, now_ms);
+            }
             break;
         case BombPhase::DEFUSED:
             if (!bomb.end_sound_played) {
@@ -2208,7 +2270,7 @@ int main() {
         */
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         if (active_mode == GameMode::BOMB) {
-            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
+            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb_beep_total_ms());
         } else {
             update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
         }
