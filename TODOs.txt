@@ -61,11 +61,11 @@ Gamemodes:
 
 
 [] Added debug info back into screen during gameplay
-[] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0
+[] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
 
 Refactoring to do
-[] Have a game state machine instead of state flags.
-[] Create a function to have a fresh game state when requesting a new round. There's a ton of flags to set here.
+[x] Have a game state machine instead of state flags.
+[x] Create a function to have a fresh game state when requesting a new round. There's a ton of flags to set here.
 
 Stretch Goals when Hardware is available:
 [] Audio

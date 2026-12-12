@@ -370,10 +370,54 @@ uint8_t btn_held[NUM_BUTTONS];
 absolute_time_t btn_init;
 absolute_time_t btn_lockouts[NUM_BUTTONS];
 
-bool waiting_for_round_start = true;
-bool round_start_active = false;
-uint32_t round_start_countdown_ms = 0;
-bool round_start_requested = false;
+// ---------------------------------------------------------------------------
+// Classic KOTH game state
+// ---------------------------------------------------------------------------
+
+enum class GamePhase
+{
+    IDLE,      // No game started yet
+    COUNTDOWN, // Round start countdown
+    ROUND,     // Round running
+    OVERTIME,  // Round time up, losing team gets time to cap
+    GAME_OVER  // Winner decided, flashing result
+};
+
+enum class Winner
+{
+    NONE,
+    BLUE,
+    RED,
+    TIE
+};
+
+// Everything that has to be reset when a new round starts.
+struct KothGame
+{
+    GamePhase phase = GamePhase::IDLE;
+    Winner winner = Winner::NONE;
+
+    uint32_t win_time_ms = DEFAULT_WIN_TIME * 1000u;
+    uint32_t round_time_ms = DEFAULT_ROUND_TIME * 1000u;
+
+    uint32_t blue_time_ms = 0;
+    uint32_t red_time_ms = 0;
+    bool blue_leading = false;
+    bool red_leading = false;
+
+    uint32_t countdown_start_ms = 0;
+    uint32_t round_start_ms = 0;
+
+    uint32_t overtime_current_max_time_ms = 0;
+    uint32_t overtime_end_time_ms = 0;
+    uint8_t overtime_flips = 0; // How many times the lead changed during overtime
+
+    bool game_start_play_sound = true;
+    bool game_over_play_sound = true;
+};
+
+KothGame game;
+bool round_start_requested = false; // Set by the menu, handled by the main loop
 
 static MenuItem& selected_menu_item()
 {
@@ -543,7 +587,6 @@ void handle_menu()
         switch (selected.item_type) {
             case START_GAME:
                 printf("Selected GAME START\n");
-                waiting_for_round_start = false;
                 round_start_requested = true;
                 menu_active = false;
                 break;
@@ -1192,6 +1235,138 @@ static void render_rope(uint32_t blue_color, uint32_t red_color,
 
 
 
+// ---------------------------------------------------------------------------
+// Classic KOTH game logic
+//   2 teams, Red and Blue.
+//   Each team accumulates time while their team's button is held (and the other isn't).
+//   A team wins when their time reaches win time.
+//   When round time runs out, overtime starts: the losing team has OVERTIME_MS to cap.
+//   The overtime timer resets while they are capping. Each lead change halves the overtime window.
+// ---------------------------------------------------------------------------
+
+// Fresh game state for a new round, using the currently configured times.
+static void start_new_koth_round(uint32_t now_ms)
+{
+    game = KothGame{};
+    game.win_time_ms = configured_win_time_seconds * 1000u;
+    game.round_time_ms = configured_round_time_seconds * 1000u;
+    game.countdown_start_ms = now_ms;
+    game.phase = GamePhase::COUNTDOWN;
+    stop_buzzer();
+}
+
+static void update_leaders(KothGame& g)
+{
+    g.blue_leading = g.blue_time_ms > g.red_time_ms;
+    g.red_leading = g.red_time_ms > g.blue_time_ms;
+}
+
+static void update_koth_game(uint32_t now_ms, uint32_t dt_ms, bool blue_held, bool red_held)
+{
+    // Only one team can cap at a time
+    const bool blue_capping = blue_held && !red_held;
+    const bool red_capping = red_held && !blue_held;
+
+    switch (game.phase) {
+        case GamePhase::IDLE:
+        case GamePhase::GAME_OVER:
+            break;
+
+        case GamePhase::COUNTDOWN:
+            if (now_ms - game.countdown_start_ms >= ROUND_START_TIME * 1000u) {
+                game.phase = GamePhase::ROUND;
+                game.round_start_ms = now_ms;
+            }
+            break;
+
+        case GamePhase::ROUND:
+        {
+            if (blue_capping) {
+                game.blue_time_ms += dt_ms;
+            } else if (red_capping) {
+                game.red_time_ms += dt_ms;
+            }
+            update_leaders(game);
+
+            if (game.blue_time_ms >= game.win_time_ms || game.red_time_ms >= game.win_time_ms) {
+                // A team reached win time
+                game.phase = GamePhase::GAME_OVER;
+                if (game.blue_time_ms > game.red_time_ms) {
+                    game.winner = Winner::BLUE;
+                } else if (game.red_time_ms > game.blue_time_ms) {
+                    game.winner = Winner::RED;
+                }
+            } else if (now_ms - game.round_start_ms >= game.round_time_ms) {
+                // Round time up, start overtime
+                game.phase = GamePhase::OVERTIME;
+                game.overtime_flips = 0;
+                game.overtime_current_max_time_ms = OVERTIME_MS;
+                game.overtime_end_time_ms = now_ms + OVERTIME_MS;
+            }
+            break;
+        }
+
+        case GamePhase::OVERTIME:
+        {
+            // Overtime pauses while the losing team is capping.
+            // If they take the lead, the other team gets overtime at reduced duration.
+            const bool old_blue_leading = game.blue_leading;
+            const bool old_red_leading = game.red_leading;
+
+            // Keep overtime alive while the current losing team is capping
+            if ((!old_blue_leading && blue_capping) || (!old_red_leading && red_capping)) {
+                game.overtime_end_time_ms = now_ms + game.overtime_current_max_time_ms;
+            }
+
+            if (red_capping) {
+                game.red_time_ms += dt_ms;
+            } else if (blue_capping) {
+                game.blue_time_ms += dt_ms;
+            }
+
+            // Determine who is leading after adding the new time.
+            // If equal, keep the previous leader so the leader doesn't disappear during a tie.
+            bool new_blue_leading = old_blue_leading;
+            bool new_red_leading = old_red_leading;
+            if (game.blue_time_ms > game.red_time_ms) {
+                new_blue_leading = true;
+                new_red_leading = false;
+            } else if (game.red_time_ms > game.blue_time_ms) {
+                new_blue_leading = false;
+                new_red_leading = true;
+            }
+
+            // Lead flipped: halve the overtime window for the new losing team
+            const bool lead_flipped =
+                (old_blue_leading && new_red_leading) ||
+                (old_red_leading && new_blue_leading);
+            if (lead_flipped) {
+                game.overtime_flips++;
+                game.overtime_current_max_time_ms =
+                    (uint32_t)(OVERTIME_MS * powf(0.5f, (float)game.overtime_flips));
+                game.overtime_end_time_ms = now_ms + game.overtime_current_max_time_ms;
+            }
+
+            game.blue_leading = new_blue_leading;
+            game.red_leading = new_red_leading;
+
+            // Overtime expired - game is over
+            if (now_ms >= game.overtime_end_time_ms) {
+                game.phase = GamePhase::GAME_OVER;
+                if (game.blue_time_ms > game.red_time_ms) {
+                    game.winner = Winner::BLUE;
+                } else if (game.red_time_ms > game.blue_time_ms) {
+                    game.winner = Winner::RED;
+                } else {
+                    game.winner = Winner::TIE; // This basically should never happen
+                }
+            }
+            break;
+        }
+    }
+}
+
+
 int main() {
     stdio_init_all();
 
@@ -1248,8 +1423,6 @@ int main() {
     const uint32_t overtime_timer_color = hsv_to_grb(OVERTIME_TIMER_HUE_CONVERTED, OVERTIME_TIMER_HUE_SATURATION, 200); // Overtime timer LED.
     const uint32_t neutral_rope_color = 0u;                        // Dark rope when idle.
 
-    uint32_t win_time_ms = configured_win_time_seconds * 1000u;
-    uint32_t round_time_ms = configured_round_time_seconds * 1000u;
     const uint32_t initial_now_ms = to_ms_since_boot(get_absolute_time());
     const uint32_t round_start_duration_ms = ROUND_START_TIME * 1000u;
 
@@ -1270,30 +1443,8 @@ int main() {
     }
 
 
-    uint32_t blue_time_ms = 0;
-    uint32_t red_time_ms = 0;
     uint32_t last_update_ms = initial_now_ms;
-    bool round_active = false;
-    round_start_countdown_ms = initial_now_ms;
-    uint32_t round_start_ms = 0;
-    bool blue_won = false;
-    bool red_won = false;
-    bool blue_leading = false;
-    bool red_leading = false;
-    bool tie_game = false;
-    bool game_over = false;
-
-    bool game_over_play_sound = true;
-    bool game_start_play_sound = true;
-
     float phase = 0.0f;
-    
-    // Overtime state
-    uint32_t overtime_current_max_time_ms = 0;
-    uint32_t overtime_time_remaining_ms = 0;
-    uint32_t overtime_end_time_ms = 0;
-    bool overtime_active = false;
-    uint8_t overtime_flips = 0;  // Track how many times lead changed during overtime
 
     while (true) {
         /*
@@ -1312,8 +1463,7 @@ int main() {
         At end of round, the winning team colours will flash.
         */
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-        overtime_time_remaining_ms = overtime_end_time_ms - now_ms;
-        update_buzzer(now_ms, overtime_time_remaining_ms);
+        update_buzzer(now_ms, game.overtime_end_time_ms - now_ms);
         const uint32_t dt_ms = now_ms - last_update_ms;
         last_update_ms = now_ms;
 
@@ -1385,155 +1535,20 @@ int main() {
         }
 
         if (round_start_requested) {
-            // Reset game state for a new round
-            blue_time_ms = 0;
-            red_time_ms = 0;
             round_start_requested = false;
-            win_time_ms = configured_win_time_seconds * 1000u;
-            round_time_ms = configured_round_time_seconds * 1000u;
-            round_start_countdown_ms = now_ms;
-            round_start_active = true;
-            game_start_play_sound = true;
-            game_over_play_sound = true;
-            stop_buzzer();
-            round_active = false;
-            overtime_active = false;
-            red_won = false;
-            blue_won = false;
-            tie_game = false;
-            game_over = false;
+            start_new_koth_round(now_ms);
         }
 
-        if (round_start_active) {
-            uint32_t round_start_elapsed_ms = now_ms - round_start_countdown_ms;
-            if (round_start_elapsed_ms >= round_start_duration_ms) {
-                round_start_active = false;
-                round_active = true;
-                round_start_ms = now_ms;
-            }
-        } else if (round_active) {
-            if (btn_active[BUTTON_BLUE] && !btn_active[BUTTON_RED]) {
-                blue_time_ms += dt_ms;
-            } else if (btn_active[BUTTON_RED] && !btn_active[BUTTON_BLUE]) {
-                red_time_ms += dt_ms;
-            }
-            
-            // check who leading
-            if (blue_time_ms > red_time_ms) {
-                blue_leading = true;
-                red_leading = false;
-            } else if (red_time_ms > blue_time_ms) {
-                red_leading = true;
-                blue_leading = false;
-            } else {
-                blue_leading = false;
-                red_leading = false;
-            }
-            const uint32_t round_elapsed_ms = now_ms - round_start_ms;
+        update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
 
-            // if either team score reaches win time
-            if (blue_time_ms >= win_time_ms || red_time_ms >= win_time_ms) {
-                round_active = false;
-                game_over = true;
-                blue_won = blue_time_ms > red_time_ms;
-                red_won = red_time_ms > blue_time_ms;
-                // Round Time up
-            } else if (round_elapsed_ms >= round_time_ms) {
-                // Start overtime when round time is up
-                overtime_active = true;
-                overtime_flips = 0;
-                overtime_current_max_time_ms = OVERTIME_MS;
-                overtime_end_time_ms = now_ms + OVERTIME_MS;
-                round_active = false;
-                blue_won = false;
-                red_won = false;
-                tie_game = false;
-            }
-        } else if (overtime_active) {
-            // Overtime mechanic: losing team gets time to cap
-            // Overtime pauses while losing team is capping
-            // If they take the lead, the other team gets overtime at reduced duration
-
-
-            // Save who was leading at the start of this update
-            bool old_blue_leading = blue_leading;
-            bool old_red_leading = red_leading;
-
-
-            // Keep overtime alive while the current losing team is capping
-            bool blue_capping_now = !old_blue_leading && btn_active[BUTTON_BLUE] && !btn_active[BUTTON_RED];
-            bool red_capping_now  = !old_red_leading  && btn_active[BUTTON_RED] && !btn_active[BUTTON_BLUE];
-
-            if (blue_capping_now || red_capping_now) {
-                overtime_end_time_ms = now_ms + overtime_current_max_time_ms;
-            }
-
-
-            // Accumulate time for the team currently capping
-            if (btn_active[BUTTON_RED] && !btn_active[BUTTON_BLUE]) {
-                red_time_ms += dt_ms;
-            }
-            else if (btn_active[BUTTON_BLUE] && !btn_active[BUTTON_RED]) {
-                blue_time_ms += dt_ms;
-            }
-
-
-            // Determine who is leading AFTER adding the new time
-            bool new_blue_leading = old_blue_leading;
-            bool new_red_leading = old_red_leading;
-
-            if (blue_time_ms > red_time_ms) {
-                new_blue_leading = true;
-                new_red_leading = false;
-            }
-            else if (red_time_ms > blue_time_ms) {
-                new_blue_leading = false;
-                new_red_leading = true;
-            }
-            // If equal, keep the previous leader.
-            // This prevents the leader from disappearing during a tie.
-
-
-            // Check if the lead actually flipped
-            bool lead_flipped =
-                (old_blue_leading && new_red_leading) ||
-                (old_red_leading && new_blue_leading);
-
-            // Handle a lead flip
-            if (lead_flipped) {
-                overtime_flips++;
-
-                float time_multiplier = powf(0.5f, (float)overtime_flips);
-
-                overtime_current_max_time_ms =
-                    (uint32_t)(OVERTIME_MS * time_multiplier);
-
-                overtime_end_time_ms =
-                    now_ms + overtime_current_max_time_ms;
-            }
-
-
-            // Commit the new leader
-            blue_leading = new_blue_leading;
-            red_leading = new_red_leading;
-
-            
-            // Check if overtime expired
-            if (now_ms >= overtime_end_time_ms) {
-                overtime_active = false;
-                // Overtime expired - game is truly over
-                game_over = true;
-                // Determine team winner
-                if (blue_time_ms > red_time_ms) {
-                    blue_won = true;
-                } else if (red_time_ms > blue_time_ms) {
-                    red_won = true;
-                } else {
-                    // This basically should never happen
-                    tie_game = true;
-                }
-            }
-        }
+        // Read-only views of the game phase for rendering and sound
+        const bool round_start_active = game.phase == GamePhase::COUNTDOWN;
+        const bool round_active = game.phase == GamePhase::ROUND;
+        const bool overtime_active = game.phase == GamePhase::OVERTIME;
+        const bool game_over = game.phase == GamePhase::GAME_OVER;
+        const bool blue_won = game.winner == Winner::BLUE;
+        const bool red_won = game.winner == Winner::RED;
+        const bool tie_game = game.winner == Winner::TIE;
 
         // Read the throttle ADC and use it to control the moving pattern speed.
         // This lets the rope animate faster or slower based on the live input signal.
@@ -1561,10 +1576,7 @@ int main() {
         // The rope renders the score state instead of the ADC test pattern.
         bool blue_capping = false;
         bool red_capping = false;
-        if (round_active) {
-            blue_capping = btn_active[BUTTON_BLUE] && !btn_active[BUTTON_RED];
-            red_capping = btn_active[BUTTON_RED] && !btn_active[BUTTON_BLUE];
-        } else if (overtime_active) {
+        if (round_active || overtime_active) {
             blue_capping = btn_active[BUTTON_BLUE] && !btn_active[BUTTON_RED];
             red_capping = btn_active[BUTTON_RED] && !btn_active[BUTTON_BLUE];
         }
@@ -1576,9 +1588,9 @@ int main() {
                     neutral_rope_color,
                     round_timer_color,
                     overtime_timer_color,
-                    blue_time_ms,
-                    red_time_ms,
-                    win_time_ms,
+                    game.blue_time_ms,
+                    game.red_time_ms,
+                    game.win_time_ms,
                     blue_capping,
                     red_capping,
                     blue_won,
@@ -1588,11 +1600,11 @@ int main() {
                     tie_game,
                     overtime_active,
                     now_ms,
-                    round_start_ms,
-                    round_time_ms,
-                    overtime_end_time_ms,
-                    overtime_current_max_time_ms,
-                    round_start_countdown_ms,
+                    game.round_start_ms,
+                    game.round_time_ms,
+                    game.overtime_end_time_ms,
+                    game.overtime_current_max_time_ms,
+                    game.countdown_start_ms,
                     round_start_duration_ms,
                     phase_index);
         
@@ -1601,9 +1613,9 @@ int main() {
         // Testing Round active = 1 hz beep
         // During overtime: Only play the capping sound if the non leading team is capping
         // For Blue Capping use DOUBLE_ONE_HZ beep pattern, for Red Capping use TRIPLE_ONE_HZ beep pattern
-        if((blue_capping && (!blue_leading && overtime_active))){
+        if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
-        } else if((red_capping && (!red_leading && overtime_active))){
+        } else if((red_capping && (!game.red_leading && overtime_active))){
             start_beep_pattern(BeepPattern::TRIPLE_ONE_HZ,now_ms);
         } else if (round_active && blue_capping) {
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
@@ -1613,14 +1625,14 @@ int main() {
         else if (overtime_active){
             start_beep_pattern(BeepPattern::OVERTIME,now_ms);
         } else if (game_over){ // Games over
-            if (game_over_play_sound){
+            if (game.game_over_play_sound){
                 play_beep_pattern_once(BeepPattern::GAME_OVER,now_ms);
-                game_over_play_sound = false; // play sound once
+                game.game_over_play_sound = false; // play sound once
             }
         } else if (round_start_active || buzzer.pattern == BeepPattern::START_GAME){
-            if(game_start_play_sound){
+            if(game.game_start_play_sound){
                 play_beep_pattern_once(BeepPattern::START_GAME,now_ms);
-                game_start_play_sound = false;
+                game.game_start_play_sound = false;
             }
         } else {
             stop_buzzer();
@@ -1635,8 +1647,8 @@ int main() {
         }
         
         printf("B:%lu R:%lu blue:%d red:%d boot:%d round:%s pattern_speed:%f\r",
-               (unsigned long) blue_time_ms,
-               (unsigned long) red_time_ms,
+               (unsigned long) game.blue_time_ms,
+               (unsigned long) game.red_time_ms,
                btn_active[BUTTON_BLUE],
                btn_active[BUTTON_RED],
                btn_state[BUTTON_BOOT],
