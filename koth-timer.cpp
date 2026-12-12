@@ -79,6 +79,11 @@ extern "C" {
 
 // Menu editing: pot must move this many ADC counts (of 4095) before it changes the value
 #define POT_EDIT_ENGAGE_COUNTS 100
+// Hysteresis: the reading must be this many ADC counts past the edge of a value's band before the
+// value changes (capped at 40% of the band width so narrow bands stay reachable)
+#define POT_HYSTERESIS_COUNTS 40
+// Pot smoothing: each new reading moves the filtered value 1/2^POT_FILTER_SHIFT of the way (higher = smoother, slower)
+#define POT_FILTER_SHIFT 2
 #define MENU_VALUE_BLINK_MS 300 // Blink rate of the value the pot is controlling
 
 // Beeper
@@ -758,10 +763,24 @@ static uint16_t edit_pot_start_raw = 0;
 static bool edit_pot_engaged = false;
 static const MenuItem* hover_item = nullptr; // Value item the pot is currently attached to in the menu list
 
+// Smoothed pot reading in 1/16 ADC counts
+static uint32_t pot_filtered_x16 = 0;
+
 static void start_pot_edit()
 {
     edit_pot_start_raw = read_adc_averaged();
     edit_pot_engaged = false;
+    pot_filtered_x16 = (uint32_t) edit_pot_start_raw << 4;
+}
+
+// Reads the pot through a simple running-average filter
+static uint16_t read_pot_filtered()
+{
+    int32_t raw_x16 = (int32_t) read_adc_averaged() << 4;
+    int32_t filtered = (int32_t) pot_filtered_x16;
+    filtered += (raw_x16 - filtered) >> POT_FILTER_SHIFT;
+    pot_filtered_x16 = (uint32_t) filtered;
+    return (uint16_t) (pot_filtered_x16 >> 4);
 }
 
 static void start_editing()
@@ -770,27 +789,45 @@ static void start_editing()
     start_pot_edit();
 }
 
-// Maps a raw pot reading onto min..max in step increments.
-// The pot range is split into equal bins, one per value, so min and max are as easy to hit as any other value.
-static uint32_t pot_to_value(uint16_t raw, uint32_t min_value, uint32_t max_value, uint32_t step)
+// Which band (0..band_count-1) a pot reading falls in. The pot range is split into equal bands,
+// one per value, so min and max are as easy to hit as any other value.
+static uint32_t pot_band(int32_t raw, uint32_t band_count)
 {
-    uint32_t value_count = (max_value - min_value) / step + 1;
-    uint32_t selected_step = ((uint32_t) raw * value_count) / 4096u;
-    if (selected_step >= value_count) {
-        selected_step = value_count - 1;
+    raw = std::clamp<int32_t>(raw, 0, 4095);
+    uint32_t band = ((uint32_t) raw * band_count) / 4096u;
+    return band < band_count ? band : band_count - 1;
+}
+
+// Maps a pot reading onto min..max in step increments, with hysteresis around the current value:
+// the reading has to be clearly inside another value's band before the value changes.
+static uint32_t pot_to_value(uint16_t raw, uint32_t current_value, uint32_t min_value, uint32_t max_value, uint32_t step)
+{
+    const uint32_t band_count = (max_value - min_value) / step + 1;
+    const int32_t margin = (int32_t) std::min<uint32_t>(POT_HYSTERESIS_COUNTS, (4096u / band_count) * 2u / 5u);
+
+    uint32_t current_band = current_value > min_value ? (current_value - min_value) / step : 0;
+    if (current_band >= band_count) {
+        current_band = band_count - 1;
     }
-    return min_value + selected_step * step;
+
+    uint32_t band = pot_band(raw, band_count);
+    if (band > current_band) {
+        band = std::max(current_band, pot_band((int32_t) raw - margin, band_count));
+    } else if (band < current_band) {
+        band = std::min(current_band, pot_band((int32_t) raw + margin, band_count));
+    }
+    return min_value + band * step;
 }
 
 // Moves *setting->value with the pot once the pot has been moved away from where the edit started.
 static void update_value_from_pot(const MenuValue& setting)
 {
-    uint16_t raw = read_adc_averaged();
+    uint16_t raw = read_pot_filtered();
     if (!edit_pot_engaged && abs((int)raw - (int)edit_pot_start_raw) > POT_EDIT_ENGAGE_COUNTS) {
         edit_pot_engaged = true;
     }
     if (edit_pot_engaged) {
-        *setting.value = pot_to_value(raw, setting.min, setting.max, setting.step);
+        *setting.value = pot_to_value(raw, *setting.value, setting.min, setting.max, setting.step);
     }
 }
 
@@ -1864,7 +1901,7 @@ static void draw_bomb(uint32_t now_ms)
         case BombPhase::ARMED:
         {
             uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
-            display.print_num("BOMB ARMED %ds\n\r", seconds_left);
+            display.print("BOMB ARMED\n\r");
             display.print("CODE:\n\r");
             print_wrapped(bomb.code);
             if (bomb.wrong_code_until_ms != 0) {
