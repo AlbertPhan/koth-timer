@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <math.h>
 #include <algorithm>
 
@@ -1681,6 +1682,57 @@ static void update_bomb_sound(uint32_t now_ms)
 }
 
 
+// Prints one line built from a printf-style format (truncated to the display width)
+static void print_line(const char* format, ...)
+{
+    char line[DISPLAY_CHARS_PER_LINE + 1];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    display.print(line);
+    display.print("\n\r");
+}
+
+// Debug view of the KOTH game state, shown on the screen during gameplay
+static void draw_koth_debug(uint32_t now_ms)
+{
+    static const char* const phase_names[] = {"IDLE", "COUNTDOWN", "ROUND", "OVERTIME", "GAME OVER"};
+    static const char* const winner_names[] = {"-", "BLUE", "RED", "TIE"};
+
+    // Time left in the current phase
+    uint32_t left_ms = 0;
+    switch (game.phase) {
+        case GamePhase::COUNTDOWN:
+        {
+            uint32_t elapsed_ms = now_ms - game.countdown_start_ms;
+            uint32_t total_ms = ROUND_START_TIME * 1000u;
+            left_ms = elapsed_ms < total_ms ? total_ms - elapsed_ms : 0;
+            break;
+        }
+        case GamePhase::ROUND:
+        {
+            uint32_t elapsed_ms = now_ms - game.round_start_ms;
+            left_ms = elapsed_ms < game.round_time_ms ? game.round_time_ms - elapsed_ms : 0;
+            break;
+        }
+        case GamePhase::OVERTIME:
+            left_ms = now_ms < game.overtime_end_time_ms ? game.overtime_end_time_ms - now_ms : 0;
+            break;
+        default:
+            break;
+    }
+
+    print_line("%s", phase_names[(int) game.phase]);
+    print_line("BLUE: %lu.%lus", (unsigned long) (game.blue_time_ms / 1000u), (unsigned long) (game.blue_time_ms % 1000u / 100u));
+    print_line("RED:  %lu.%lus", (unsigned long) (game.red_time_ms / 1000u), (unsigned long) (game.red_time_ms % 1000u / 100u));
+    print_line("WIN AT: %lus", (unsigned long) (game.win_time_ms / 1000u));
+    print_line("LEFT: %lu.%lus", (unsigned long) (left_ms / 1000u), (unsigned long) (left_ms % 1000u / 100u));
+    print_line("OT FLIPS:%u BZ:%d", game.overtime_flips, buzzer.on ? 1 : 0);
+    print_line("WINNER: %s", winner_names[(int) game.winner]);
+    draw_controls_text("0/ENTER: MENU");
+}
+
 int main() {
     stdio_init_all();
 
@@ -1883,7 +1935,7 @@ int main() {
             if (active_mode == GameMode::BOMB) {
                 draw_bomb(now_ms);
             } else {
-                draw_controls_text("0/ENTER: MENU");
+                draw_koth_debug(now_ms);
             }
         }
 
@@ -2002,28 +2054,6 @@ int main() {
                btn_state[BUTTON_BOOT],
                round_status,
                 pattern_speed);
-        // also show debug on display
-        // Debug print
-        // display.print_num("B:%d\n",blue_time_ms);
-        // display.print_num("R:%d\n",red_time_ms);
-        // if (round_active){
-        //     display.print("Round: 1\n");
-        // } else {
-        //     display.print("Round: 0\n");
-        // }
-        // if (overtime_active){
-        //     display.print("Overtime: 1\n");
-        // } else {
-        //     display.print("Overtime: 0\n");
-        // }
-        // display.print_num("Overtimeflips: %d\n",overtime_flips);
-        // if (buzzer.on){
-        //     display.print("Buzzer: 1\n");
-        // } else {
-        //     display.print("Buzzer: 0\n");
-        // }
-
-        
         display.render();
         sleep_ms(10); // Need sleep to show leds
     }
