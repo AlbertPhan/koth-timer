@@ -53,6 +53,20 @@ extern "C" {
 #define NUM_LEDS 70 // 150 is the led rope but it's too big
 #define ADC_REFERENCE_VOLTAGE 3.3f
 
+// Numpad (4x3 matrix)
+#define NUMPAD_ROW0_PIN 15
+#define NUMPAD_ROW1_PIN 16
+#define NUMPAD_ROW2_PIN 18
+#define NUMPAD_ROW3_PIN 19
+#define NUMPAD_COL0_PIN 20
+#define NUMPAD_COL1_PIN 21
+#define NUMPAD_COL2_PIN 22
+#define NUMPAD_ROWS 4
+#define NUMPAD_COLS 3
+#define NUMPAD_KEYS (NUMPAD_ROWS * NUMPAD_COLS)
+#define NUMPAD_SETTLE_US 5      // Time for a column to settle after driving a row
+#define NUMPAD_DEBOUNCE_MS 20   // Matrix must be stable this long before a change counts
+
 // Buttons
 #define BUTTON_LOCK_TIME_MS 10
 #define BUTTON_LONG_PRESS_MS 500
@@ -146,6 +160,97 @@ typedef enum
     NUM_BUTTONS,
 } btn_map;
 
+// ---------------------------------------------------------------------------
+// Numpad (4x3 matrix)
+//   123
+//   456
+//   789
+//   *0#
+// Rows are driven low one at a time; columns are inputs with pull-ups.
+// Idle rows are left as inputs (high impedance) so pressing two keys in the
+// same column can't short a driven-high row to the driven-low row.
+// ---------------------------------------------------------------------------
+
+static const uint8_t numpad_row_pins[NUMPAD_ROWS] = {NUMPAD_ROW0_PIN, NUMPAD_ROW1_PIN, NUMPAD_ROW2_PIN, NUMPAD_ROW3_PIN};
+static const uint8_t numpad_col_pins[NUMPAD_COLS] = {NUMPAD_COL0_PIN, NUMPAD_COL1_PIN, NUMPAD_COL2_PIN};
+static const char numpad_keymap[NUMPAD_KEYS + 1] = "123456789*0#"; // index = row * NUMPAD_COLS + col
+
+uint16_t numpad_held = 0;    // Debounced keys currently held (bit n = numpad_keymap[n])
+uint16_t numpad_pressed = 0; // Keys that went down this loop
+static uint16_t numpad_raw_last = 0;
+static absolute_time_t numpad_raw_changed_time;
+
+static void numpad_init()
+{
+    for (uint8_t row = 0; row < NUMPAD_ROWS; row++) {
+        gpio_init(numpad_row_pins[row]);
+        gpio_set_dir(numpad_row_pins[row], GPIO_IN);
+        gpio_disable_pulls(numpad_row_pins[row]);
+        gpio_put(numpad_row_pins[row], 0); // Output value used when the row is driven
+    }
+    for (uint8_t col = 0; col < NUMPAD_COLS; col++) {
+        gpio_init(numpad_col_pins[col]);
+        gpio_set_dir(numpad_col_pins[col], GPIO_IN);
+        gpio_pull_up(numpad_col_pins[col]);
+    }
+    numpad_raw_changed_time = get_absolute_time();
+}
+
+// Reads the whole matrix once. Returns a bitmask of keys that are physically down.
+static uint16_t numpad_read_raw()
+{
+    uint16_t mask = 0;
+    for (uint8_t row = 0; row < NUMPAD_ROWS; row++) {
+        gpio_set_dir(numpad_row_pins[row], GPIO_OUT); // Drive this row low
+        sleep_us(NUMPAD_SETTLE_US);
+        for (uint8_t col = 0; col < NUMPAD_COLS; col++) {
+            if (!gpio_get(numpad_col_pins[col])) {
+                mask |= 1u << (row * NUMPAD_COLS + col);
+            }
+        }
+        gpio_set_dir(numpad_row_pins[row], GPIO_IN); // Release row
+    }
+    return mask;
+}
+
+// Call once per loop. Updates numpad_held and numpad_pressed.
+// The matrix must read the same for NUMPAD_DEBOUNCE_MS before a change is accepted.
+static void numpad_scan()
+{
+    numpad_pressed = 0;
+    absolute_time_t now = get_absolute_time();
+    uint16_t raw = numpad_read_raw();
+
+    if (raw != numpad_raw_last) {
+        numpad_raw_last = raw;
+        numpad_raw_changed_time = now;
+        return;
+    }
+
+    if (raw != numpad_held &&
+        absolute_time_diff_us(numpad_raw_changed_time, now) >= NUMPAD_DEBOUNCE_MS * 1000) {
+        numpad_pressed = raw & ~numpad_held;
+        numpad_held = raw;
+        for (uint8_t key = 0; key < NUMPAD_KEYS; key++) {
+            if (numpad_pressed & (1u << key)) {
+                printf("\nNumpad key: %c\n", numpad_keymap[key]);
+            }
+        }
+    }
+}
+
+// Returns the character of a key pressed this loop, or 0 if none.
+// If several keys went down in the same loop, the first in keymap order is returned.
+static char numpad_get_key()
+{
+    for (uint8_t key = 0; key < NUMPAD_KEYS; key++) {
+        if (numpad_pressed & (1u << key)) {
+            return numpad_keymap[key];
+        }
+    }
+    return 0;
+}
+
 
 // ---------------------------------------------------------------------------
 // Menu system
@@ -171,6 +276,7 @@ enum MenuItemID
     BOMB_COUNTDOWN_TIME,
     BOMB_DEFUSE_TIME,
     ENTER_BOOTLOADER,
+    NUMPAD_TEST,
 };
 
 class MenuScreen;
@@ -222,6 +328,7 @@ MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
 
 // System menu
 MenuItem system_menu_items[] = {
+    MenuItem("NUMPAD TEST", ACTION, NUMPAD_TEST),
     MenuItem("ENTER BOOT", ACTION, ENTER_BOOTLOADER),
     MenuItem("BACK", BACK),
 };
@@ -244,6 +351,11 @@ uint8_t current_menu_index = 0;
 
 bool menu_active = true; // Start in menu mode for now, can change later
 bool menu_editing = false;
+
+// Numpad test screen (System menu)
+bool numpad_test_active = false;
+char numpad_test_last_key = '-';
+uint32_t numpad_test_press_count = 0;
 uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
 
@@ -288,6 +400,29 @@ static uint32_t* menu_value_ptr(MenuItemID id)
 void draw_menu()
 {
     MenuItem& selected = selected_menu_item();
+
+    if (numpad_test_active) {
+        // Keypad grid with held keys in brackets, e.g. " 1 [2] 3 "
+        display.print("NUMPAD TEST\n\r");
+        for (uint8_t row = 0; row < NUMPAD_ROWS; row++) {
+            for (uint8_t col = 0; col < NUMPAD_COLS; col++) {
+                uint8_t key = row * NUMPAD_COLS + col;
+                char cell[4] = {' ', numpad_keymap[key], ' ', '\0'};
+                if (numpad_held & (1u << key)) {
+                    cell[0] = '[';
+                    cell[2] = ']';
+                }
+                display.print(cell);
+            }
+            display.print("\n\r");
+        }
+        char last[2] = {numpad_test_last_key, '\0'};
+        display.print("LAST:");
+        display.print(last);
+        display.print_num(" CNT:%d\n\r", numpad_test_press_count);
+        display.print("ENTER TO EXIT");
+        return;
+    }
 
     if (menu_editing) {
         display.print("EDITING\n\r");
@@ -369,6 +504,19 @@ void handle_menu()
 {
     MenuItem& selected = selected_menu_item();
 
+    // Numpad test screen: show keys until Enter is pressed
+    if (numpad_test_active) {
+        char key = numpad_get_key();
+        if (key) {
+            numpad_test_last_key = key;
+            numpad_test_press_count++;
+        }
+        if (btn_pressed[BUTTON_ENTER]) {
+            numpad_test_active = false;
+        }
+        return;
+    }
+
     // Menu editing mode
     if (menu_editing) {
         uint16_t raw = read_adc_averaged();
@@ -425,6 +573,10 @@ void handle_menu()
                 if (selected.item_id == ENTER_BOOTLOADER) {
                     printf("Entering bootloader\n");
                     reset_usb_boot(0, 0);
+                } else if (selected.item_id == NUMPAD_TEST) {
+                    numpad_test_active = true;
+                    numpad_test_last_key = '-';
+                    numpad_test_press_count = 0;
                 }
                 break;
         }
@@ -1062,6 +1214,8 @@ int main() {
     
     gpio_put(BUZZER_PIN, false);
 
+    numpad_init();
+
     adc_init();
     adc_gpio_init(THROTTLE_ADC_GPIO);
     adc_select_input(THROTTLE_ADC_CHANNEL);
@@ -1198,8 +1352,9 @@ int main() {
                 btn_pressed[i] = 1;
                 btn_lockouts[i] = btn_poll_time;    // reset hold time
             }
-        }  
+        }
 
+        numpad_scan();
 
         // Button Handling
         
