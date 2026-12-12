@@ -116,9 +116,10 @@ extern "C" {
 
 // Bomb defuse
 #define BOMB_CODE_LENGTH_MIN 4
-#define BOMB_CODE_LENGTH_MAX 20
+#define BOMB_CODE_LENGTH_MAX 32 // 2 lines of 16 on the display
 #define BOMB_CODE_LENGTH_STEP 1
 #define DEFAULT_BOMB_CODE_LENGTH 12
+#define DEFAULT_BOMB_ARM_LENGTH 6 // Arm code uses the same min/max/step as the defuse code
 #define BOMB_TIME_MIN_SECONDS 10
 #define BOMB_TIME_MAX_SECONDS 300
 #define BOMB_TIME_STEP_SECONDS 10
@@ -325,8 +326,9 @@ enum MenuItemID
     KOTH_ROUND_TIME,
     KOTH_WIN_TIME,
     BOMB_CODE_LENGTH,
+    BOMB_ARM_LENGTH,
     BOMB_TIME,
-    BOMB_ARM,
+    BOMB_START,
     BOMB_SHOW_TIME,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
@@ -379,7 +381,8 @@ MenuScreen classic_koth_menu_screen("CLASSIC KOTH", classic_koth_menu_items);
 
 // Bomb Defuse menu
 MenuItem bomb_defuse_menu_items[] = {
-    MenuItem("ARM BOMB", ACTION, BOMB_ARM),
+    MenuItem("START GAME", ACTION, BOMB_START),
+    MenuItem("ARM LEN", EDIT_VALUE, BOMB_ARM_LENGTH),
     MenuItem("CODE LEN", EDIT_VALUE, BOMB_CODE_LENGTH),
     MenuItem("BOMB TIME", EDIT_VALUE, BOMB_TIME),
     MenuItem("SHOW TIME", TOGGLE, BOMB_SHOW_TIME),
@@ -434,6 +437,7 @@ uint32_t numpad_test_press_count = 0;
 uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
 uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
+uint32_t configured_bomb_arm_length = DEFAULT_BOMB_ARM_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 uint32_t configured_bomb_show_time = 0; // TOGGLE: show seconds left on the armed screen
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
@@ -532,7 +536,8 @@ bool round_start_requested = false; // Set by the menu, handled by the main loop
 enum class BombPhase
 {
     IDLE,
-    ARMED,    // Counting down, waiting for the code
+    ARMING,   // Waiting for the arm code to be typed
+    ARMED,    // Counting down, waiting for the defuse code
     DEFUSED,
     EXPLODED
 };
@@ -540,7 +545,7 @@ enum class BombPhase
 struct BombGame
 {
     BombPhase phase = BombPhase::IDLE;
-    char code[BOMB_CODE_LENGTH_MAX + 1] = {};  // Code to type, shown on screen
+    char code[BOMB_CODE_LENGTH_MAX + 1] = {};  // Code to type (arm code, then defuse code), shown on screen
     char input[BOMB_CODE_LENGTH_MAX + 1] = {}; // Digits typed so far
     uint8_t code_length = 0;
     uint8_t input_length = 0;
@@ -552,7 +557,7 @@ struct BombGame
 };
 
 BombGame bomb;
-bool bomb_arm_requested = false; // Set by the menu, handled by the main loop
+bool bomb_start_requested = false; // Set by the menu, handled by the main loop
 
 enum class GameMode
 {
@@ -589,6 +594,7 @@ static const MenuValue* menu_value(MenuItemID id)
 {
     static const MenuValue koth_round_time = {&configured_round_time_seconds, ROUND_TIME_MIN_SECONDS, ROUND_TIME_MAX_SECONDS, ROUND_TIME_STEP_SECONDS, "s"};
     static const MenuValue koth_win_time = {&configured_win_time_seconds, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS, "s"};
+    static const MenuValue bomb_arm_length = {&configured_bomb_arm_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_show_time = {&configured_bomb_show_time, 0, 1, 1, ""};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
@@ -600,6 +606,7 @@ static const MenuValue* menu_value(MenuItemID id)
         case KOTH_ROUND_TIME:  return &koth_round_time;
         case KOTH_WIN_TIME:    return &koth_win_time;
         case BOMB_CODE_LENGTH: return &bomb_code_length;
+        case BOMB_ARM_LENGTH:  return &bomb_arm_length;
         case BOMB_TIME:        return &bomb_time;
         case BOMB_SHOW_TIME:   return &bomb_show_time;
         case BEEPER_VOLUME:    return &beeper_volume;
@@ -936,10 +943,10 @@ void handle_menu()
                 if (selected.item_id == ENTER_BOOTLOADER) {
                     printf("Entering bootloader\n");
                     reset_usb_boot(0, 0);
-                } else if (selected.item_id == BOMB_ARM) {
-                    printf("Arming bomb\n");
+                } else if (selected.item_id == BOMB_START) {
+                    printf("Bomb game start\n");
                     active_mode = GameMode::BOMB;
-                    bomb_arm_requested = true;
+                    bomb_start_requested = true;
                     menu_active = false;
                 } else if (selected.item_id == LED_TEST) {
                     led_test_active = true;
@@ -1809,28 +1816,50 @@ static void update_koth_game(uint32_t now_ms, uint32_t dt_ms, bool blue_held, bo
 
 // ---------------------------------------------------------------------------
 // Bomb defuse game logic
-//   Arming shows a random code of configured_bomb_code_length digits.
-//   Type the code on the numpad before the bomb timer runs out to defuse it.
+//   START GAME shows an arm code of configured_bomb_arm_length digits. Typing it arms the bomb:
+//   the timer starts and a defuse code of configured_bomb_code_length digits is shown.
+//   Type the defuse code before the bomb timer runs out to defuse it.
 //   * clears the typed input. A full wrong code shows "WRONG CODE" briefly, then clears.
 // ---------------------------------------------------------------------------
 
-static void arm_bomb(uint32_t now_ms)
+static void clear_bomb_input()
 {
-    bomb = BombGame{};
-    bomb.code_length = (uint8_t) configured_bomb_code_length;
-    bomb.bomb_time_ms = configured_bomb_time_seconds * 1000u;
-    bomb.armed_ms = now_ms;
+    bomb.input_length = 0;
+    bomb.input[0] = '\0';
+    bomb.wrong_code_until_ms = 0;
+}
 
-    // Seeded from the microsecond timer when Enter was pressed, so each code is different
-    srand(time_us_32());
+// Fills bomb.code with a new random code and clears the input
+static void new_bomb_code(uint32_t length)
+{
+    bomb.code_length = (uint8_t) std::min<uint32_t>(length, BOMB_CODE_LENGTH_MAX);
     for (uint8_t i = 0; i < bomb.code_length; i++) {
         bomb.code[i] = (char) ('0' + rand() % 10);
     }
     bomb.code[bomb.code_length] = '\0';
+    clear_bomb_input();
+}
 
-    bomb.phase = BombPhase::ARMED;
+static void start_bomb_game()
+{
+    bomb = BombGame{};
+    bomb.bomb_time_ms = configured_bomb_time_seconds * 1000u;
+
+    // Seeded from the microsecond timer when START GAME was pressed, so each code is different
+    srand(time_us_32());
+    new_bomb_code(configured_bomb_arm_length);
+
+    bomb.phase = BombPhase::ARMING;
     stop_buzzer();
-    printf("Bomb armed, code %s\n", bomb.code);
+    printf("Bomb arm code %s\n", bomb.code);
+}
+
+static void arm_bomb(uint32_t now_ms)
+{
+    bomb.armed_ms = now_ms;
+    new_bomb_code(configured_bomb_code_length);
+    bomb.phase = BombPhase::ARMED;
+    printf("Bomb armed, defuse code %s\n", bomb.code);
 }
 
 static uint32_t bomb_remaining_ms(uint32_t now_ms)
@@ -1839,20 +1868,14 @@ static uint32_t bomb_remaining_ms(uint32_t now_ms)
     return elapsed_ms < bomb.bomb_time_ms ? bomb.bomb_time_ms - elapsed_ms : 0;
 }
 
-static void clear_bomb_input()
-{
-    bomb.input_length = 0;
-    bomb.input[0] = '\0';
-}
-
 // key is the numpad key pressed this loop, or 0
 static void update_bomb(uint32_t now_ms, char key)
 {
-    if (bomb.phase != BombPhase::ARMED) {
+    if (bomb.phase != BombPhase::ARMING && bomb.phase != BombPhase::ARMED) {
         return;
     }
 
-    if (bomb_remaining_ms(now_ms) == 0) {
+    if (bomb.phase == BombPhase::ARMED && bomb_remaining_ms(now_ms) == 0) {
         bomb.phase = BombPhase::EXPLODED;
         return;
     }
@@ -1862,7 +1885,6 @@ static void update_bomb(uint32_t now_ms, char key)
         if (now_ms < bomb.wrong_code_until_ms) {
             return;
         }
-        bomb.wrong_code_until_ms = 0;
         clear_bomb_input();
     }
 
@@ -1873,11 +1895,13 @@ static void update_bomb(uint32_t now_ms, char key)
         bomb.input[bomb.input_length] = '\0';
 
         if (bomb.input_length == bomb.code_length) {
-            if (strcmp(bomb.input, bomb.code) == 0) {
+            if (strcmp(bomb.input, bomb.code) != 0) {
+                bomb.wrong_code_until_ms = now_ms + BOMB_WRONG_CODE_MS;
+            } else if (bomb.phase == BombPhase::ARMING) {
+                arm_bomb(now_ms);
+            } else {
                 bomb.phase = BombPhase::DEFUSED;
                 bomb.defused_remaining_ms = bomb_remaining_ms(now_ms);
-            } else {
-                bomb.wrong_code_until_ms = now_ms + BOMB_WRONG_CODE_MS;
             }
         }
     }
@@ -1903,10 +1927,14 @@ static void draw_bomb(uint32_t now_ms)
         case BombPhase::IDLE:
             break;
 
+        case BombPhase::ARMING:
         case BombPhase::ARMED:
         {
+            const bool arming = bomb.phase == BombPhase::ARMING;
             uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
-            if (configured_bomb_show_time) {
+            if (arming) {
+                display.print("ARM THE BOMB\n\r");
+            } else if (configured_bomb_show_time) {
                 display.print_num("BOMB ARMED %ds\n\r", seconds_left);
             } else {
                 display.print("BOMB ARMED\n\r");
@@ -1919,7 +1947,8 @@ static void draw_bomb(uint32_t now_ms)
                 display.print("INPUT:\n\r");
             }
             print_wrapped(bomb.input);
-            draw_controls_text("*: CLEARS INPUT");
+            // Before arming, Enter can still back out to the menu
+            draw_controls_text(arming ? "*:CLR ENT:CANCEL" : "*: CLEARS INPUT");
             break;
         }
 
@@ -1953,6 +1982,7 @@ static void update_bomb_sound(uint32_t now_ms)
 {
     switch (bomb.phase) {
         case BombPhase::IDLE:
+        case BombPhase::ARMING:
             stop_buzzer();
             break;
         case BombPhase::ARMED:
@@ -2182,7 +2212,9 @@ int main() {
 
         // Numpad 0 works as Enter, except where the digits are being used
         // (numpad test screen, typing the bomb code)
-        const bool numpad_digits_in_use = (menu_active && numpad_test_active) || (!menu_active && bomb_armed);
+        const bool bomb_code_entry = active_mode == GameMode::BOMB &&
+            (bomb.phase == BombPhase::ARMING || bomb.phase == BombPhase::ARMED);
+        const bool numpad_digits_in_use = (menu_active && numpad_test_active) || (!menu_active && bomb_code_entry);
         const uint16_t zero_bit = numpad_key_bit('0');
         if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
             btn_pressed[BUTTON_ENTER] = 1;
@@ -2221,10 +2253,10 @@ int main() {
             bomb = BombGame{};
             start_new_koth_round(now_ms);
         }
-        if (bomb_arm_requested) {
-            bomb_arm_requested = false;
+        if (bomb_start_requested) {
+            bomb_start_requested = false;
             game = KothGame{}; // Stop any KOTH game; its LEDs go dark while the bomb runs
-            arm_bomb(now_ms);
+            start_bomb_game();
         }
 
         update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
