@@ -27,6 +27,7 @@
 #include "hardware/pio.h"
 #include "ws2812.pio.h"
 #include "hardware/i2c.h"
+#include "hardware/pwm.h"
 
 #include "pico-oled/pico-oled.hpp"
 #include "pico-oled/gfx_font.h"
@@ -78,6 +79,20 @@ extern "C" {
 
 // Menu editing: pot must move this many ADC counts (of 4095) before it changes the value
 #define POT_EDIT_ENGAGE_COUNTS 100
+#define MENU_VALUE_BLINK_MS 300 // Blink rate of the value the pot is controlling
+
+// Beeper
+#define BUZZER_PWM_FREQ_HZ 20000 // PWM rate used to chop the active buzzer's supply for lower volume
+#define BEEPER_VOLUME_MIN_PERCENT 10
+#define BEEPER_VOLUME_MAX_PERCENT 100
+#define BEEPER_VOLUME_STEP_PERCENT 10
+#define DEFAULT_BEEPER_VOLUME_PERCENT 100 // 100% = pin held high, same as a plain on/off buzzer
+#define TEST_BEEP_MS 200
+
+// LED test (System menu)
+#define LED_TEST_HUE_STEP_DEG 5
+#define LED_TEST_BRIGHTNESS_STEP 5
+#define DEFAULT_LED_TEST_BRIGHTNESS 64
 
 // Game Stuff
 #define ROUND_TIME_MIN_SECONDS 10
@@ -290,7 +305,8 @@ enum MenuItemType
     EDIT_VALUE, // Edit the value identified by item_id with the pot
     OPEN_MENU,  // Open the submenu pointed to by target
     BACK,       // Return to the parent menu
-    ACTION      // Perform the action identified by item_id
+    ACTION,     // Perform the action identified by item_id
+    TOGGLE      // Flip the on/off setting identified by item_id
 };
 
 // Item IDs identify which value to edit or which action to perform.
@@ -304,6 +320,10 @@ enum MenuItemID
     BOMB_ARM,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
+    LED_TEST,
+    BEEPER_TEST,
+    BEEPER_VOLUME,
+    BEEPER_ENABLED,
 };
 
 class MenuScreen;
@@ -355,9 +375,20 @@ MenuItem bomb_defuse_menu_items[] = {
 };
 MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
 
+// Beeper settings (System menu)
+MenuItem beeper_menu_items[] = {
+    MenuItem("TEST BEEP", ACTION, BEEPER_TEST),
+    MenuItem("VOLUME", EDIT_VALUE, BEEPER_VOLUME),
+    MenuItem("SOUND", TOGGLE, BEEPER_ENABLED),
+    MenuItem("BACK", BACK),
+};
+MenuScreen beeper_menu_screen("BEEPER", beeper_menu_items);
+
 // System menu
 MenuItem system_menu_items[] = {
     MenuItem("NUMPAD TEST", ACTION, NUMPAD_TEST),
+    MenuItem("LED TEST", ACTION, LED_TEST),
+    MenuItem("BEEPER", &beeper_menu_screen),
     MenuItem("ENTER BOOT", ACTION, ENTER_BOOTLOADER),
     MenuItem("BACK", BACK),
 };
@@ -391,6 +422,24 @@ uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
 uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
+uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
+uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
+
+// LED test screen (System menu)
+enum LedTestMode
+{
+    LED_TEST_COLOUR,
+    LED_TEST_BRIGHTNESS,
+    LED_TEST_COUNT,
+    LED_TEST_MODE_COUNT
+};
+bool led_test_active = false;
+uint8_t led_test_mode = LED_TEST_COLOUR;
+uint32_t led_test_hue_deg = 0;
+uint32_t led_test_brightness = DEFAULT_LED_TEST_BRIGHTNESS;
+uint32_t led_test_count = NUM_LEDS;
+
+bool beeper_test_requested = false; // Set by the menu, handled by the main loop
 
 uint8_t btn_new_state[NUM_BUTTONS];
 absolute_time_t btn_poll_time;
@@ -517,12 +566,16 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue koth_win_time = {&configured_win_time_seconds, WIN_TIME_MIN_SECONDS, WIN_TIME_MAX_SECONDS, WIN_TIME_STEP_SECONDS, "s"};
     static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
+    static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
+    static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
 
     switch (id) {
         case KOTH_ROUND_TIME:  return &koth_round_time;
         case KOTH_WIN_TIME:    return &koth_win_time;
         case BOMB_CODE_LENGTH: return &bomb_code_length;
         case BOMB_TIME:        return &bomb_time;
+        case BEEPER_VOLUME:    return &beeper_volume;
+        case BEEPER_ENABLED:   return &beeper_enabled;
         default:               return nullptr;
     }
 }
@@ -593,6 +646,25 @@ void draw_menu()
         return;
     }
 
+    const bool blink_on = (to_ms_since_boot(get_absolute_time()) / MENU_VALUE_BLINK_MS) % 2u == 0u;
+
+    if (led_test_active) {
+        static const char* const mode_names[LED_TEST_MODE_COUNT] = {"COLOUR", "BRIGHT", "COUNT"};
+        const uint32_t mode_values[LED_TEST_MODE_COUNT] = {led_test_hue_deg, led_test_brightness, led_test_count};
+        display.print("LED TEST\n\r");
+        for (uint8_t mode = 0; mode < LED_TEST_MODE_COUNT; mode++) {
+            const bool selected_mode = mode == led_test_mode;
+            display.print(selected_mode ? ">" : " ");
+            display.print(mode_names[mode]);
+            if (!selected_mode || blink_on) {
+                display.print_num(" %d", mode_values[mode]);
+            }
+            display.print("\n\r");
+        }
+        draw_controls_text("*#:MODE 0:EXIT");
+        return;
+    }
+
     if (menu_editing) {
         display.print("EDITING\n\r");
         display.print(selected.display_name);
@@ -619,13 +691,16 @@ void draw_menu()
         display.print(menu_index == current_menu_index ? ">" : " ");
         display.print(item.display_name);
 
-        if (item.item_type == EDIT_VALUE) {
-            const MenuValue* setting = menu_value(item.item_id);
-            if (setting) {
+        const MenuValue* setting = menu_value(item.item_id);
+        if (item.item_type == EDIT_VALUE && setting) {
+            // The hovered value blinks to show the pot controls it
+            if (menu_index != current_menu_index || blink_on) {
                 display.print(" ");
                 display.print_num("%d", *setting->value);
                 display.print(setting->unit);
             }
+        } else if (item.item_type == TOGGLE && setting) {
+            display.print(*setting->value ? " ON" : " OFF");
         }
         display.print("\n\r");
     }
@@ -651,15 +726,21 @@ void menu_prev()
 }
 
 // Pot position when editing started. The value only follows the pot once it has moved
-// more than POT_EDIT_ENGAGE_COUNTS from here, so entering edit mode doesn't change the value.
+// more than POT_EDIT_ENGAGE_COUNTS from here, so starting an edit (or hovering) doesn't change the value.
 static uint16_t edit_pot_start_raw = 0;
 static bool edit_pot_engaged = false;
+static const MenuItem* hover_item = nullptr; // Value item the pot is currently attached to in the menu list
+
+static void start_pot_edit()
+{
+    edit_pot_start_raw = read_adc_averaged();
+    edit_pot_engaged = false;
+}
 
 static void start_editing()
 {
     menu_editing = true;
-    edit_pot_start_raw = read_adc_averaged();
-    edit_pot_engaged = false;
+    start_pot_edit();
 }
 
 // Maps a raw pot reading onto min..max in step increments.
@@ -672,6 +753,18 @@ static uint32_t pot_to_value(uint16_t raw, uint32_t min_value, uint32_t max_valu
         selected_step = value_count - 1;
     }
     return min_value + selected_step * step;
+}
+
+// Moves *setting->value with the pot once the pot has been moved away from where the edit started.
+static void update_value_from_pot(const MenuValue& setting)
+{
+    uint16_t raw = read_adc_averaged();
+    if (!edit_pot_engaged && abs((int)raw - (int)edit_pot_start_raw) > POT_EDIT_ENGAGE_COUNTS) {
+        edit_pot_engaged = true;
+    }
+    if (edit_pot_engaged) {
+        *setting.value = pot_to_value(raw, setting.min, setting.max, setting.step);
+    }
 }
 
 // Handles inputs in the menus. During editing, updates the value via the pot and enter will save and exit.
@@ -693,20 +786,39 @@ void handle_menu()
         return;
     }
 
-    // Menu editing mode
-    if (menu_editing) {
-        uint16_t raw = read_adc_averaged();
-        if (!edit_pot_engaged && abs((int)raw - (int)edit_pot_start_raw) > POT_EDIT_ENGAGE_COUNTS) {
-            edit_pot_engaged = true;
+    // LED test screen: * / # pick what the pot controls, Enter exits
+    if (led_test_active) {
+        char key = numpad_get_key();
+        if (key == '*' || key == '#') {
+            led_test_mode = (key == '#')
+                ? (led_test_mode + 1) % LED_TEST_MODE_COUNT
+                : (led_test_mode + LED_TEST_MODE_COUNT - 1) % LED_TEST_MODE_COUNT;
+            start_pot_edit();
         }
 
+        const MenuValue mode_settings[LED_TEST_MODE_COUNT] = {
+            {&led_test_hue_deg, 0, 360 - LED_TEST_HUE_STEP_DEG, LED_TEST_HUE_STEP_DEG, ""},
+            {&led_test_brightness, 0, 255, LED_TEST_BRIGHTNESS_STEP, ""},
+            {&led_test_count, 0, NUM_LEDS, 1, ""},
+        };
+        update_value_from_pot(mode_settings[led_test_mode]);
+
+        if (btn_pressed[BUTTON_ENTER]) {
+            led_test_active = false;
+        }
+        return;
+    }
+
+    // Menu editing mode (fallback edit screen)
+    if (menu_editing) {
         const MenuValue* setting = menu_value(selected.item_id);
-        if (edit_pot_engaged && setting) {
-            *setting->value = pot_to_value(raw, setting->min, setting->max, setting->step);
+        if (setting) {
+            update_value_from_pot(*setting);
         }
 
         if (btn_pressed[BUTTON_ENTER]) {
             menu_editing = false;
+            hover_item = nullptr; // Pot must move again before hover editing takes over
         }
         return;
     }
@@ -742,6 +854,15 @@ void handle_menu()
                 }
                 break;
 
+            case TOGGLE:
+            {
+                const MenuValue* setting = menu_value(selected.item_id);
+                if (setting) {
+                    *setting->value = *setting->value ? 0 : 1;
+                }
+                break;
+            }
+
             case ACTION:
                 if (selected.item_id == ENTER_BOOTLOADER) {
                     printf("Entering bootloader\n");
@@ -751,6 +872,11 @@ void handle_menu()
                     active_mode = GameMode::BOMB;
                     bomb_arm_requested = true;
                     menu_active = false;
+                } else if (selected.item_id == LED_TEST) {
+                    led_test_active = true;
+                    start_pot_edit();
+                } else if (selected.item_id == BEEPER_TEST) {
+                    beeper_test_requested = true;
                 } else if (selected.item_id == NUMPAD_TEST) {
                     numpad_test_active = true;
                     numpad_test_last_key = '-';
@@ -768,6 +894,21 @@ void handle_menu()
     } else if (btn_pressed[BUTTON_RED] || key == '*') {
         menu_prev();
     }
+
+    // Hover editing: the pot changes the value under the cursor.
+    // Moving onto a new item resets the pot engage check so a resting pot doesn't overwrite it.
+    const MenuItem& hovered = selected_menu_item();
+    const MenuValue* setting = menu_value(hovered.item_id);
+    if (hovered.item_type == EDIT_VALUE && setting) {
+        if (&hovered != hover_item) {
+            hover_item = &hovered;
+            start_pot_edit();
+        } else {
+            update_value_from_pot(*setting);
+        }
+    } else {
+        hover_item = nullptr;
+    }
 }
 // Buzzer
 enum class BeepPattern {
@@ -780,7 +921,8 @@ enum class BeepPattern {
     START_GAME,
     GAME_OVER,
     OVERTIME,  // Beeps speed up from 1 Hz to 7 Hz as the countdown runs out
-    DEFUSED    // Three quick beeps, once
+    DEFUSED,   // Three quick beeps, once
+    TEST_BEEP  // One beep, once (System > Beeper > Test beep)
 };
 
 struct BuzzerState {
@@ -792,8 +934,28 @@ struct BuzzerState {
 
 static BuzzerState buzzer;
 
+// The buzzer pin is driven by PWM so the active buzzer's supply can be chopped to lower its volume.
+// At 100% volume the PWM level is above wrap, so the pin is simply held high.
+static uint16_t buzzer_pwm_wrap = 0;
+
+static void buzzer_init() {
+    gpio_set_function(BUZZER_PIN, GPIO_FUNC_PWM);
+    uint slice = pwm_gpio_to_slice_num(BUZZER_PIN);
+    buzzer_pwm_wrap = (uint16_t) (clock_get_hz(clk_sys) / BUZZER_PWM_FREQ_HZ - 1u);
+    pwm_config config = pwm_get_default_config();
+    pwm_config_set_wrap(&config, buzzer_pwm_wrap);
+    pwm_init(slice, &config, true);
+    pwm_set_gpio_level(BUZZER_PIN, 0);
+}
+
+// Applies on/off plus the volume and sound on/off settings. Called on every pattern change and
+// once per loop, so settings changes take effect immediately.
 static void buzzer_output(bool on) {
-    gpio_put(BUZZER_PIN, on);
+    uint32_t level = 0;
+    if (on && configured_beeper_enabled) {
+        level = ((uint32_t) buzzer_pwm_wrap + 1u) * configured_beeper_volume_percent / 100u;
+    }
+    pwm_set_gpio_level(BUZZER_PIN, (uint16_t) std::min<uint32_t>(level, 0xFFFFu));
 }
 
 // Repeating beep patterns
@@ -1010,6 +1172,17 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
                 } else {
                     buzzer.pattern = BeepPattern::NONE;
                 }
+            }
+            break;
+        case BeepPattern::TEST_BEEP:
+            if (!buzzer.on) {
+                buzzer.on = true;
+                buzzer_output(true);
+                buzzer.next_change_ms += TEST_BEEP_MS;
+            } else {
+                buzzer.on = false;
+                buzzer_output(false);
+                buzzer.pattern = BeepPattern::NONE;
             }
             break;
         case BeepPattern::NONE:
@@ -1733,6 +1906,15 @@ static void draw_koth_debug(uint32_t now_ms)
     draw_controls_text("0/ENTER: MENU");
 }
 
+// LED test: the first led_test_count LEDs (from LED 0, the bottom) in the chosen colour and brightness
+static void render_led_test()
+{
+    const uint32_t color = hsv_to_grb((uint16_t) (led_test_hue_deg * HUE_FACTOR), 255, (uint8_t) led_test_brightness);
+    for (uint32_t pixel_index = 0; pixel_index < NUM_LEDS; pixel_index++) {
+        put_pixel(pixel_index < led_test_count ? color : 0u);
+    }
+}
+
 int main() {
     stdio_init_all();
 
@@ -1740,7 +1922,6 @@ int main() {
     gpio_init(BOOT_BUTTON_PIN);
     gpio_init(RED_BUTTON_PIN);
     gpio_init(ENTER_BUTTON_PIN);
-    gpio_init(BUZZER_PIN);
 
     
 
@@ -1748,14 +1929,13 @@ int main() {
     gpio_set_dir(BOOT_BUTTON_PIN, GPIO_IN);
     gpio_set_dir(RED_BUTTON_PIN, GPIO_IN);
     gpio_set_dir(ENTER_BUTTON_PIN, GPIO_IN);
-    gpio_set_dir(BUZZER_PIN, GPIO_OUT);
 
     gpio_pull_up(BLUE_BUTTON_PIN);
     gpio_pull_up(BOOT_BUTTON_PIN);
     gpio_pull_up(RED_BUTTON_PIN);
     gpio_pull_up(ENTER_BUTTON_PIN);
     
-    gpio_put(BUZZER_PIN, false);
+    buzzer_init();
 
     numpad_init();
 
@@ -1834,6 +2014,7 @@ int main() {
         } else {
             update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
         }
+        buzzer_output(buzzer.on); // Apply volume / sound on-off changes straight away
         const uint32_t dt_ms = now_ms - last_update_ms;
         last_update_ms = now_ms;
 
@@ -1981,37 +2162,48 @@ int main() {
 
         // This render uses a centered fill: the score grows from the middle toward each side.
         const int phase_index = (int) phase;
-        render_rope(blue_team_color,
-                    red_team_color,
-                    neutral_rope_color,
-                    round_timer_color,
-                    overtime_timer_color,
-                    game.blue_time_ms,
-                    game.red_time_ms,
-                    game.win_time_ms,
-                    blue_capping,
-                    red_capping,
-                    blue_won,
-                    red_won,
-                    round_start_active,
-                    round_active,
-                    tie_game,
-                    overtime_active,
-                    now_ms,
-                    game.round_start_ms,
-                    game.round_time_ms,
-                    game.overtime_end_time_ms,
-                    game.overtime_current_max_time_ms,
-                    game.countdown_start_ms,
-                    round_start_duration_ms,
-                    phase_index);
+        if (menu_active && led_test_active) {
+            render_led_test();
+        } else {
+            render_rope(blue_team_color,
+                        red_team_color,
+                        neutral_rope_color,
+                        round_timer_color,
+                        overtime_timer_color,
+                        game.blue_time_ms,
+                        game.red_time_ms,
+                        game.win_time_ms,
+                        blue_capping,
+                        red_capping,
+                        blue_won,
+                        red_won,
+                        round_start_active,
+                        round_active,
+                        tie_game,
+                        overtime_active,
+                        now_ms,
+                        game.round_start_ms,
+                        game.round_time_ms,
+                        game.overtime_end_time_ms,
+                        game.overtime_current_max_time_ms,
+                        game.countdown_start_ms,
+                        round_start_duration_ms,
+                        phase_index);
+        }
         
 
         // Play sounds based on gameplay state
         // Testing Round active = 1 hz beep
         // During overtime: Only play the capping sound if the non leading team is capping
         // For Blue Capping use DOUBLE_ONE_HZ beep pattern, for Red Capping use TRIPLE_ONE_HZ beep pattern
-        if (active_mode == GameMode::BOMB) {
+        if (beeper_test_requested) {
+            beeper_test_requested = false;
+            play_beep_pattern_once(BeepPattern::TEST_BEEP, now_ms);
+        }
+
+        if (buzzer.pattern == BeepPattern::TEST_BEEP) {
+            // Let the test beep finish
+        } else if (active_mode == GameMode::BOMB) {
             update_bomb_sound(now_ms);
         } else if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);

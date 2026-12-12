@@ -61,19 +61,24 @@ Gamemodes:
     [x] Include Back to go back a menu
 
 
-[] Added debug info back into screen during gameplay
+[x] Added debug info back into screen during gameplay
 [x] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
 [x] At bottom of screen show the button controls (*: [UP arrow] 0: Enter #: [DOWN arrow]). During the bomb mode, show (*: Clears Input)
 
-[] Look into reducing beeper volume
+Editing settings
+[x] Change the settings when hovered over menu item instead of needing to enter edit settings
+
+
+
+[x] Look into reducing beeper volume
 
 System Settings
-[] Add LED test mode
-    [] Change what the pot does, colour, brightness, or LED lit amount (from bottom of led bar to top)
+[x] Add LED test mode
+    [x] Change what the pot does, colour, brightness, or LED lit amount (from bottom of led bar to top)
     POT: Colour
-[] Beeper settings
-    [] Press button to play beep
-    [] Option to turn off beeper for testing
+[x] Beeper settings
+    [x] Press button to play beep
+    [x] Option to turn off beeper for testing
 
 
 
