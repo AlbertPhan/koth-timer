@@ -675,6 +675,25 @@ static void draw_menu_controls()
     draw_arrow(115, y, false);
 }
 
+// Menu list scrolling: the title and controls lines leave 6 rows for items
+#define MENU_VISIBLE_ROWS 6
+static uint8_t menu_scroll_top = 0; // Index of the first visible item
+
+// 1 px scrollbar on the right edge over the item rows: dotted track, solid thumb.
+// press_start_2p leaves each glyph's right column blank, so it doesn't touch text.
+static void draw_menu_scrollbar(uint8_t item_count)
+{
+    const uint8_t x = DISPLAY_WIDTH - 1;
+    const uint8_t track_top = display.get_font_height();
+    const uint8_t track_height = MENU_VISIBLE_ROWS * display.get_font_height();
+    uint8_t thumb_height = track_height * MENU_VISIBLE_ROWS / item_count;
+    if (thumb_height < 3) thumb_height = 3;
+    const uint8_t thumb_top = track_top + (track_height - thumb_height) * menu_scroll_top / (item_count - MENU_VISIBLE_ROWS);
+
+    display.draw_line_dotted(x, track_top, x, track_top + track_height - 1);
+    display.draw_fast_vline(thumb_top, thumb_top + thumb_height - 1, x);
+}
+
 // Draws the current menu into the display buffer. The main loop clears and renders the display.
 void draw_menu()
 {
@@ -740,8 +759,24 @@ void draw_menu()
     display.print(current_menu_screen->display_name);
     display.print("\n\r");
 
-    // Loop through menu items. The selected item gets a ">" in front of its text.
-    for (uint8_t menu_index = 0; menu_index < current_menu_screen->item_count; menu_index++)
+    // Scroll only when the cursor would leave the visible window
+    const uint8_t item_count = current_menu_screen->item_count;
+    if (current_menu_index < menu_scroll_top) {
+        menu_scroll_top = current_menu_index;
+    } else if (current_menu_index >= menu_scroll_top + MENU_VISIBLE_ROWS) {
+        menu_scroll_top = current_menu_index - MENU_VISIBLE_ROWS + 1;
+    }
+    const uint8_t max_scroll_top = item_count > MENU_VISIBLE_ROWS ? item_count - MENU_VISIBLE_ROWS : 0;
+    if (menu_scroll_top > max_scroll_top) {
+        menu_scroll_top = max_scroll_top;
+    }
+    uint8_t visible_end = menu_scroll_top + MENU_VISIBLE_ROWS;
+    if (visible_end > item_count) {
+        visible_end = item_count;
+    }
+
+    // Loop through the visible menu items. The selected item gets a ">" in front of its text.
+    for (uint8_t menu_index = menu_scroll_top; menu_index < visible_end; menu_index++)
     {
         const MenuItem& item = current_menu_screen->items[menu_index];
         display.print(menu_index == current_menu_index ? ">" : " ");
@@ -758,6 +793,10 @@ void draw_menu()
             display.print(*setting->value ? " ON" : " OFF");
         }
         display.print("\n\r");
+    }
+
+    if (item_count > MENU_VISIBLE_ROWS) {
+        draw_menu_scrollbar(item_count);
     }
 
     draw_menu_controls();
