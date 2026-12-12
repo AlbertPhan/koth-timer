@@ -130,7 +130,7 @@ extern "C" {
 #define TTT_BOMB_TIME_MAX_SECONDS 300
 #define TTT_BOMB_TIME_STEP_SECONDS 5
 #define TTT_ARM_LENGTH_MAX 16 // One line, leaving room for the bomb time lines
-#define TTT_GRACE_MS 5000     // No beeping for this long after planting
+#define TTT_GRACE_MAX_MS 10000 // No beeping after planting: 0 s at the shortest bomb time up to this at the longest
 #define TTT_VOLUME_MAX_PERCENT 50 // At the shortest bomb time
 #define TTT_VOLUME_MIN_PERCENT 20 // At the longest bomb time
 #define TTT_DEFUSE_LENGTH_MIN BOMB_CODE_LENGTH_MIN // Defuse code length at the shortest bomb time (CODE LEN is used at the longest)
@@ -1923,7 +1923,7 @@ static void new_bomb_code(uint32_t length)
     clear_bomb_input();
 }
 
-// TTT: linear scale from at_min (shortest bomb time) to at_max (longest bomb time)
+// Linear scale from at_min (45 s bomb time or less) to at_max (300 s bomb time)
 static uint32_t ttt_time_scale(uint32_t at_min, uint32_t at_max)
 {
     const int32_t seconds = (int32_t) std::clamp<uint32_t>(bomb.bomb_time_ms / 1000u, TTT_BOMB_TIME_MIN_SECONDS, TTT_BOMB_TIME_MAX_SECONDS);
@@ -1935,6 +1935,12 @@ static uint32_t ttt_time_scale(uint32_t at_min, uint32_t at_max)
 static uint32_t ttt_volume_percent()
 {
     return ttt_time_scale(TTT_VOLUME_MAX_PERCENT, TTT_VOLUME_MIN_PERCENT);
+}
+
+// TTT silent time after planting: longer bomb time = longer grace period
+static uint32_t ttt_grace_ms()
+{
+    return ttt_time_scale(0, TTT_GRACE_MAX_MS);
 }
 
 // TTT defuse code length: longer bomb time = longer code, up to the CODE LEN setting
@@ -2115,10 +2121,10 @@ static void update_bomb_sound(uint32_t now_ms)
             stop_buzzer();
             break;
         case BombPhase::ARMED:
-            if (bomb.ttt && now_ms - bomb.armed_ms < TTT_GRACE_MS) {
+            if (bomb.ttt && now_ms - bomb.armed_ms < ttt_grace_ms()) {
                 stop_buzzer(); // Silent grace period after planting
             } else {
-                start_beep_pattern(bomb.ttt ? BeepPattern::TTT_BOMB : BeepPattern::OVERTIME, now_ms);
+                start_beep_pattern(BeepPattern::TTT_BOMB, now_ms);
             }
             break;
         case BombPhase::DEFUSED:
