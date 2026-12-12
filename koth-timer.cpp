@@ -87,6 +87,10 @@ extern "C" {
 #define BEEPER_VOLUME_MAX_PERCENT 100
 #define BEEPER_VOLUME_STEP_PERCENT 10
 #define DEFAULT_BEEPER_VOLUME_PERCENT 100 // 100% = pin held high, same as a plain on/off buzzer
+// Tones: LOW and MEDIUM chop the active buzzer at an audible rate, mixing a lower tone with its
+// built-in one. HIGH is the plain buzzer.
+#define BEEPER_TONE_LOW_HZ 250
+#define BEEPER_TONE_MEDIUM_HZ 500
 #define TEST_BEEP_MS 200
 
 // LED test (System menu)
@@ -324,6 +328,7 @@ enum MenuItemID
     BEEPER_TEST,
     BEEPER_VOLUME,
     BEEPER_ENABLED,
+    BEEPER_TONE,
 };
 
 class MenuScreen;
@@ -379,6 +384,7 @@ MenuScreen bomb_defuse_menu_screen("BOMB DEFUSE", bomb_defuse_menu_items);
 MenuItem beeper_menu_items[] = {
     MenuItem("TEST BEEP", ACTION, BEEPER_TEST),
     MenuItem("VOLUME", EDIT_VALUE, BEEPER_VOLUME),
+    MenuItem("TONE", EDIT_VALUE, BEEPER_TONE),
     MenuItem("SOUND", TOGGLE, BEEPER_ENABLED),
     MenuItem("BACK", BACK),
 };
@@ -424,6 +430,16 @@ uint32_t configured_bomb_code_length = DEFAULT_BOMB_CODE_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
+
+enum BeepTone
+{
+    TONE_LOW,
+    TONE_MEDIUM,
+    TONE_HIGH,
+    TONE_COUNT
+};
+static const char* const beep_tone_names[TONE_COUNT] = {"LOW", "MED", "HIGH"};
+uint32_t configured_beeper_tone = TONE_HIGH; // Tone for sounds without a fixed tone (Red/Blue capping have their own)
 
 // LED test screen (System menu)
 enum LedTestMode
@@ -557,6 +573,7 @@ struct MenuValue
     uint32_t max;
     uint32_t step;
     const char* unit;
+    const char* const* labels = nullptr; // If set, shown instead of the number: labels[value]
 };
 
 // Returns the setting an EDIT_VALUE item controls, or nullptr if it has none.
@@ -568,6 +585,7 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
+    static const MenuValue beeper_tone = {&configured_beeper_tone, 0, TONE_COUNT - 1, 1, "", beep_tone_names};
 
     switch (id) {
         case KOTH_ROUND_TIME:  return &koth_round_time;
@@ -576,7 +594,18 @@ static const MenuValue* menu_value(MenuItemID id)
         case BOMB_TIME:        return &bomb_time;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_ENABLED:   return &beeper_enabled;
+        case BEEPER_TONE:      return &beeper_tone;
         default:               return nullptr;
+    }
+}
+
+static void print_setting_value(const MenuValue& setting)
+{
+    if (setting.labels) {
+        display.print(setting.labels[*setting.value]);
+    } else {
+        display.print_num("%d", *setting.value);
+        display.print(setting.unit);
     }
 }
 
@@ -672,8 +701,7 @@ void draw_menu()
         const MenuValue* setting = menu_value(selected.item_id);
         if (setting) {
             display.print("VALUE: ");
-            display.print_num("%d", *setting->value);
-            display.print(setting->unit);
+            print_setting_value(*setting);
             display.print("\n\r");
         }
         draw_controls_text("0/ENTER: SAVE");
@@ -696,8 +724,7 @@ void draw_menu()
             // The hovered value blinks to show the pot controls it
             if (menu_index != current_menu_index || blink_on) {
                 display.print(" ");
-                display.print_num("%d", *setting->value);
-                display.print(setting->unit);
+                print_setting_value(*setting);
             }
         } else if (item.item_type == TOGGLE && setting) {
             display.print(*setting->value ? " ON" : " OFF");
@@ -934,26 +961,66 @@ struct BuzzerState {
 
 static BuzzerState buzzer;
 
-// The buzzer pin is driven by PWM so the active buzzer's supply can be chopped to lower its volume.
-// At 100% volume the PWM level is above wrap, so the pin is simply held high.
+// The buzzer pin is driven by PWM.
+// HIGH tone:       PWM runs at BUZZER_PWM_FREQ_HZ (inaudible) and the duty cycle sets the volume.
+//                  At 100% volume the level is above wrap, so the pin is simply held high.
+// LOW/MEDIUM tone: PWM runs at the tone frequency with up to 50% duty (scaled by volume), mixing that
+//                  tone with the active buzzer's built-in one.
 static uint16_t buzzer_pwm_wrap = 0;
+static uint32_t buzzer_pwm_freq_hz = 0;
+
+static void buzzer_set_pwm_freq(uint32_t freq_hz) {
+    if (freq_hz == buzzer_pwm_freq_hz) {
+        return;
+    }
+    const uint slice = pwm_gpio_to_slice_num(BUZZER_PIN);
+    const uint32_t sys_hz = clock_get_hz(clk_sys);
+    // Smallest integer clock divider that keeps wrap within 16 bits
+    uint32_t divider = sys_hz / (freq_hz * 65536u) + 1u;
+    if (divider > 255u) {
+        divider = 255u;
+    }
+    buzzer_pwm_wrap = (uint16_t) (sys_hz / (divider * freq_hz) - 1u);
+    pwm_set_clkdiv_int_frac(slice, (uint8_t) divider, 0);
+    pwm_set_wrap(slice, buzzer_pwm_wrap);
+    buzzer_pwm_freq_hz = freq_hz;
+}
 
 static void buzzer_init() {
     gpio_set_function(BUZZER_PIN, GPIO_FUNC_PWM);
-    uint slice = pwm_gpio_to_slice_num(BUZZER_PIN);
-    buzzer_pwm_wrap = (uint16_t) (clock_get_hz(clk_sys) / BUZZER_PWM_FREQ_HZ - 1u);
+    const uint slice = pwm_gpio_to_slice_num(BUZZER_PIN);
     pwm_config config = pwm_get_default_config();
-    pwm_config_set_wrap(&config, buzzer_pwm_wrap);
-    pwm_init(slice, &config, true);
+    pwm_init(slice, &config, false);
+    buzzer_set_pwm_freq(BUZZER_PWM_FREQ_HZ);
     pwm_set_gpio_level(BUZZER_PIN, 0);
+    pwm_set_enabled(slice, true);
 }
 
-// Applies on/off plus the volume and sound on/off settings. Called on every pattern change and
+// Applies on/off plus the volume, tone and sound on/off settings. Called on every pattern change and
 // once per loop, so settings changes take effect immediately.
+// Red capping uses the medium tone and Blue capping the high tone so teams can tell them apart.
+// Everything else uses the TONE setting.
+static BeepTone current_beep_tone() {
+    switch (buzzer.pattern) {
+        case BeepPattern::TRIPLE_ONE_HZ: return TONE_MEDIUM; // Red capping
+        case BeepPattern::DOUBLE_ONE_HZ: return TONE_HIGH;   // Blue capping
+        default:                         return (BeepTone) configured_beeper_tone;
+    }
+}
+
 static void buzzer_output(bool on) {
+    const BeepTone tone = current_beep_tone();
+    const bool tone_on = tone != TONE_HIGH;
+    buzzer_set_pwm_freq(tone == TONE_LOW ? BEEPER_TONE_LOW_HZ
+                      : tone == TONE_MEDIUM ? BEEPER_TONE_MEDIUM_HZ
+                      : BUZZER_PWM_FREQ_HZ);
+
     uint32_t level = 0;
     if (on && configured_beeper_enabled) {
-        level = ((uint32_t) buzzer_pwm_wrap + 1u) * configured_beeper_volume_percent / 100u;
+        const uint32_t full = (uint32_t) buzzer_pwm_wrap + 1u;
+        level = tone_on
+            ? full * configured_beeper_volume_percent / 200u  // up to 50% duty square wave
+            : full * configured_beeper_volume_percent / 100u;
     }
     pwm_set_gpio_level(BUZZER_PIN, (uint16_t) std::min<uint32_t>(level, 0xFFFFu));
 }
