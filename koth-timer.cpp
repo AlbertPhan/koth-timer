@@ -90,7 +90,7 @@ extern "C" {
 #define BUZZER_PWM_FREQ_HZ 20000 // PWM rate used to chop the active buzzer's supply for lower volume
 #define BEEPER_VOLUME_MIN_PERCENT 10
 #define BEEPER_VOLUME_MAX_PERCENT 100
-#define BEEPER_VOLUME_STEP_PERCENT 10
+#define BEEPER_VOLUME_STEP_PERCENT 5
 #define DEFAULT_BEEPER_VOLUME_PERCENT 100 // 100% = pin held high, same as a plain on/off buzzer
 // Tones: LOW and MEDIUM chop the active buzzer at an audible rate, mixing a lower tone with its
 // built-in one. HIGH is the plain buzzer.
