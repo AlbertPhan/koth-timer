@@ -145,7 +145,7 @@ extern "C" {
 #define BOMB_WRONG_CODE_MS 1000 // How long "WRONG CODE" shows before the input clears
 // TTT mode: the bomb time is set with the pot while arming, and beeps get quieter for longer times
 #define TTT_BOMB_TIME_MIN_SECONDS 45
-#define TTT_BOMB_TIME_MAX_SECONDS 300
+#define TTT_BOMB_TIME_MAX_SECONDS 180
 #define TTT_BOMB_TIME_STEP_SECONDS 5
 #define TTT_ARM_LENGTH_MAX 7 // Fits after "ARM CODE:" on one line, leaving room for the TTT setting lines
 #define TTT_GRACE_MAX_MS 10000 // No beeping after planting: 0 s at the shortest bomb time up to this at the longest
