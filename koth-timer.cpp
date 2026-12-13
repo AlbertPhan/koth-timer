@@ -55,8 +55,6 @@ extern "C" {
 #define INDICATOR_LED_PIN 14 // Green indicator LED: lit with the beeps in every game, plus the extras below
 #define INDICATOR_BOOT_BLINK_MS 200   // One blink at power-on
 #define INDICATOR_KEY_FLASH_MS 80     // Brief flash on each numpad key press
-#define INDICATOR_SLOW_BLINK_MS 250   // Blink during the last seconds of a safe pick time limit
-#define INDICATOR_TIME_WARNING_MS 10000
 #define THROTTLE_ADC_GPIO 26
 #define THROTTLE_ADC_CHANNEL 0
 #define ADC_OVERSAMPLE_COUNT 16
@@ -155,8 +153,7 @@ extern "C" {
 #define TTT_BEEP_PERIOD_DIVISOR 30 // Beep period = seconds left / 30 (from the TTT C4)
 // Safe picking
 #define SAFE_DIAL_MAX 199           // Dial numbers 0-199 across the pot's 270 deg
-#define SAFE_TOLERANCE_MAX 5        // TOL menu setting range (temporary, for tuning)
-#define DEFAULT_SAFE_TOLERANCE 1    // Within this many numbers of the target counts as on it
+#define SAFE_TOLERANCE 1            // Within this many numbers of the target counts as on it
 #define SAFE_DETECT_RANGE 50        // Feedback starts within this many numbers of the target
 #define SAFE_MIN_TARGET_GAP 40      // Each new target is at least this far from the last
 #define SAFE_BEEP_VOLUME_PERCENT 2  // All safe pick sounds use the LOW tone at this volume
@@ -166,8 +163,7 @@ extern "C" {
 #define SAFE_ROUNDS_MIN 1
 #define SAFE_ROUNDS_MAX 10
 #define DEFAULT_SAFE_ROUNDS 3
-#define SAFE_TIME_LIMIT_MAX_SECONDS 600 // 0 = OFF (stopwatch)
-#define SAFE_TIME_LIMIT_STEP_SECONDS 30
+#define COMBO_BOMB_SOUND_LEVEL_MAX 20 // SAFE+BOMB: armed bomb beeps use the AUTO sound level, capped here
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -387,9 +383,7 @@ enum MenuItemID
     BOMB_TTT_MODE,
     SAFE_START,
     SAFE_ROUNDS,
-    SAFE_FEEDBACK,
-    SAFE_TIME_LIMIT,
-    SAFE_TOLERANCE,
+    COMBO_START,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
     LED_TEST,
@@ -477,18 +471,27 @@ MenuScreen system_menu_screen("SYSTEM", system_menu_items);
 MenuItem safe_pick_menu_items[] = {
     MenuItem("START GAME", ACTION, SAFE_START),
     MenuItem("ROUNDS", EDIT_VALUE, SAFE_ROUNDS),
-    MenuItem("FEEDBACK", EDIT_VALUE, SAFE_FEEDBACK),
-    MenuItem("LIMIT", EDIT_VALUE, SAFE_TIME_LIMIT),
-    MenuItem("TOL", EDIT_VALUE, SAFE_TOLERANCE), // TEMP: for tuning
     MenuItem("BACK", BACK),
 };
 MenuScreen safe_pick_menu_screen("SAFE PICK", safe_pick_menu_items);
+
+// Safe + bomb menu: shares its settings with the Safe Pick and Bomb Defuse menus
+MenuItem combo_menu_items[] = {
+    MenuItem("START GAME", ACTION, COMBO_START),
+    MenuItem("ROUNDS", EDIT_VALUE, SAFE_ROUNDS),
+    MenuItem("CODE LEN", EDIT_VALUE, BOMB_CODE_LENGTH),
+    MenuItem("BOMB TIME", EDIT_VALUE, BOMB_TIME),
+    MenuItem("SHOW TIME", TOGGLE, BOMB_SHOW_TIME),
+    MenuItem("BACK", BACK),
+};
+MenuScreen combo_menu_screen("SAFE+BOMB", combo_menu_items);
 
 // Main menu
 MenuItem main_menu_items[] = {
     MenuItem("CLASSIC KOTH", &classic_koth_menu_screen),
     MenuItem("BOMB DEFUSE", &bomb_defuse_menu_screen),
     MenuItem("SAFE PICK", &safe_pick_menu_screen),
+    MenuItem("SAFE+BOMB", &combo_menu_screen),
     MenuItem("SYSTEM", &system_menu_screen),
 };
 MenuScreen main_menu_screen("GAME MODE", main_menu_items);
@@ -526,11 +529,6 @@ uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 uint32_t configured_bomb_show_time = 0; // TOGGLE: show seconds left on the armed screen
 uint32_t configured_bomb_ttt_mode = 0;  // TOGGLE: TTT-style bomb (pot sets the time while arming)
 uint32_t configured_safe_rounds = DEFAULT_SAFE_ROUNDS;
-enum SafeFeedback { SAFE_FEEDBACK_ALL, SAFE_FEEDBACK_VISUAL, SAFE_FEEDBACK_SOUND, SAFE_FEEDBACK_COUNT };
-static const char* const safe_feedback_names[SAFE_FEEDBACK_COUNT] = {"ALL", "VISUAL", "SOUND"};
-uint32_t configured_safe_feedback = SAFE_FEEDBACK_ALL; // VISUAL = screen bar + LEDs
-uint32_t configured_safe_time_limit_seconds = 0;       // 0 = OFF (stopwatch)
-uint32_t configured_safe_tolerance = DEFAULT_SAFE_TOLERANCE;
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
 
@@ -652,12 +650,14 @@ struct BombGame
 BombGame bomb;
 bool bomb_start_requested = false; // Set by the menu, handled by the main loop
 bool safe_start_requested = false;
+bool combo_start_requested = false;
 
 enum class GameMode
 {
     KOTH,
     BOMB,
-    SAFE
+    SAFE,
+    COMBO // SAFE+BOMB: crack the safe, then type the defuse code, all on one bomb timer
 };
 
 GameMode active_mode = GameMode::KOTH;
@@ -695,9 +695,6 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue bomb_show_time = {&configured_bomb_show_time, 0, 1, 1, ""};
     static const MenuValue bomb_ttt_mode = {&configured_bomb_ttt_mode, 0, 1, 1, ""};
     static const MenuValue safe_rounds = {&configured_safe_rounds, SAFE_ROUNDS_MIN, SAFE_ROUNDS_MAX, 1, ""};
-    static const MenuValue safe_feedback = {&configured_safe_feedback, 0, SAFE_FEEDBACK_COUNT - 1, 1, "", safe_feedback_names};
-    static const MenuValue safe_tolerance = {&configured_safe_tolerance, 0, SAFE_TOLERANCE_MAX, 1, ""};
-    static const MenuValue safe_time_limit = {&configured_safe_time_limit_seconds, 0, SAFE_TIME_LIMIT_MAX_SECONDS, SAFE_TIME_LIMIT_STEP_SECONDS, "s", nullptr, "OFF"};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
@@ -712,9 +709,6 @@ static const MenuValue* menu_value(MenuItemID id)
         case BOMB_SHOW_TIME:   return &bomb_show_time;
         case BOMB_TTT_MODE:    return &bomb_ttt_mode;
         case SAFE_ROUNDS:      return &safe_rounds;
-        case SAFE_FEEDBACK:    return &safe_feedback;
-        case SAFE_TIME_LIMIT:  return &safe_time_limit;
-        case SAFE_TOLERANCE:   return &safe_tolerance;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_TEST:      return &beeper_volume; // Pot sets VOLUME while hovering TEST BEEP
         case BEEPER_ENABLED:   return &beeper_enabled;
@@ -1138,6 +1132,11 @@ void handle_menu()
                     active_mode = GameMode::SAFE;
                     safe_start_requested = true;
                     menu_active = false;
+                } else if (selected.item_id == COMBO_START) {
+                    printf("Safe+bomb game start\n");
+                    active_mode = GameMode::COMBO;
+                    combo_start_requested = true;
+                    menu_active = false;
                 } else if (selected.item_id == LED_TEST) {
                     led_test_active = true;
                     start_pot_edit();
@@ -1192,6 +1191,7 @@ enum class BeepPattern {
     TTT_BOMB,  // Beep period = seconds left / TTT_BEEP_PERIOD_DIVISOR
     SAFE_PROXIMITY, // Safe picking: beeps faster the closer the dial is to the target (low tone)
     SAFE_WRONG,     // Safe picking: one long low beep, once
+    COMBO,          // SAFE+BOMB: bomb beeps (TTT rate) with quiet safe proximity beeps in the gaps
     DEFUSED,   // Three quick beeps, once
     TEST_BEEP  // One beep, once (System > Beeper > Test beep)
 };
@@ -1215,7 +1215,31 @@ static bool indicator_follows_beeper = false; // Set each loop: the indicator LE
 static bool indicator_extra_on = false;       // Set each loop: key flash / penalty / time warning blinks
 static bool safe_sound_style = false;     // Safe pick in play: every sound uses the LOW tone at SAFE_BEEP_VOLUME_PERCENT
 static uint32_t safe_pulse_start_ms = 0;   // When the last proximity beep started (times the flashing line)
-static bool safe_proximity_muted = false; // Safe VISUAL feedback: the proximity pattern runs silently to time the flashes
+// SAFE+BOMB: the COMBO pattern runs a bomb beep timer and a safe beep timer on the one buzzer.
+// The timers are independent; when both beep at once the bomb is heard, but the green LED still
+// shows the safe beep.
+enum ComboSource { COMBO_SOURCE_NONE, COMBO_SOURCE_BOMB, COMBO_SOURCE_SAFE };
+static ComboSource combo_source = COMBO_SOURCE_NONE;          // Which beep is sounding right now
+static uint32_t combo_safe_distance = SAFE_DETECT_RANGE + 1;  // Safe feedback distance; out of range = no safe beeps
+static bool combo_safe_beep_on = false;                       // Safe timer's beep is on (drives the green LED)
+struct ComboBeeper
+{
+    uint32_t bomb_next_ms = 0;
+    uint32_t bomb_on_until_ms = 0;
+    uint32_t safe_next_ms = 0;
+    uint32_t safe_on_until_ms = 0;
+};
+static ComboBeeper combo_beeper;
+
+// Safe proximity beep period: SAFE_BEEP_PERIOD_FAR_MS at the edge of the range down to SAFE_BEEP_PERIOD_NEAR_MS
+static uint32_t safe_beep_period_ms(uint32_t feedback_distance)
+{
+    float closeness = 1.0f - (float) feedback_distance / (float) SAFE_DETECT_RANGE;
+    closeness = std::clamp(closeness, 0.0f, 1.0f);
+    return SAFE_BEEP_PERIOD_FAR_MS
+        - (uint32_t) ((SAFE_BEEP_PERIOD_FAR_MS - SAFE_BEEP_PERIOD_NEAR_MS) * closeness * closeness);
+}
+
 static uint32_t buzzer_level_override = 0; // Non-zero: sound level (1-100) that replaces TONE and VOLUME (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
@@ -1272,6 +1296,11 @@ static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
         *volume_percent = SAFE_BEEP_VOLUME_PERCENT;
         return;
     }
+    if (buzzer.pattern == BeepPattern::COMBO && combo_source == COMBO_SOURCE_SAFE) {
+        *tone = TONE_LOW;
+        *volume_percent = SAFE_BEEP_VOLUME_PERCENT;
+        return;
+    }
     if (buzzer_level_override) {
         sound_level_to_tone_volume(buzzer_level_override, tone, volume_percent);
         return;
@@ -1293,8 +1322,10 @@ static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
 }
 
 static void buzzer_output(bool on) {
-    // Follows the beep pattern even when the sound is muted (SOUND off or safe VISUAL feedback)
-    gpio_put(INDICATOR_LED_PIN, (indicator_follows_beeper && on) || indicator_extra_on);
+    // Follows the beep pattern even when the sound is muted (SOUND off)
+    // In the SAFE+BOMB safe stage it follows only the safe beep timer (even while a bomb beep is sounding)
+    const bool led_beep = buzzer.pattern == BeepPattern::COMBO ? combo_safe_beep_on : on;
+    gpio_put(INDICATOR_LED_PIN, (indicator_follows_beeper && led_beep) || indicator_extra_on);
     BeepTone tone;
     uint32_t volume_percent;
     current_tone_volume(&tone, &volume_percent);
@@ -1304,8 +1335,7 @@ static void buzzer_output(bool on) {
                       : BUZZER_PWM_FREQ_HZ);
 
     uint32_t level = 0;
-    const bool muted = safe_proximity_muted && buzzer.pattern == BeepPattern::SAFE_PROXIMITY;
-    if (on && configured_beeper_enabled && !muted) {
+    if (on && configured_beeper_enabled) {
         const uint32_t full = (uint32_t) buzzer_pwm_wrap + 1u;
         level = tone_on
             ? full * volume_percent / 200u  // up to 50% duty square wave
@@ -1543,11 +1573,8 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
             break;
         case BeepPattern::SAFE_PROXIMITY:
         {
-            // countdown_remaining_ms = distance to the target, countdown_total_ms = detect range
-            float closeness = 1.0f - (float) countdown_remaining_ms / (float) countdown_total_ms;
-            closeness = std::clamp(closeness, 0.0f, 1.0f);
-            const uint32_t period_ms = SAFE_BEEP_PERIOD_FAR_MS
-                - (uint32_t) ((SAFE_BEEP_PERIOD_FAR_MS - SAFE_BEEP_PERIOD_NEAR_MS) * closeness * closeness);
+            // countdown_remaining_ms = feedback distance to the target
+            const uint32_t period_ms = safe_beep_period_ms(countdown_remaining_ms);
 
             buzzer.on = !buzzer.on;
             buzzer_output(buzzer.on);
@@ -1555,6 +1582,30 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
                 safe_pulse_start_ms = now_ms;
             }
             buzzer.next_change_ms = now_ms + (buzzer.on ? SAFE_BEEP_ON_MS : period_ms - SAFE_BEEP_ON_MS);
+            break;
+        }
+        case BeepPattern::COMBO:
+        {
+            // countdown_remaining_ms = bomb time left; safe distance comes from combo_safe_distance
+            ComboBeeper& combo = combo_beeper;
+            if ((int32_t) (now_ms - combo.bomb_next_ms) >= 0) {
+                const uint32_t period_ms = std::max<uint32_t>(countdown_remaining_ms / TTT_BEEP_PERIOD_DIVISOR, 20u);
+                const uint32_t on_ms = std::max<uint32_t>(std::min<uint32_t>(TTT_BEEP_ON_MS, period_ms / 2u), 10u);
+                combo.bomb_on_until_ms = now_ms + on_ms;
+                combo.bomb_next_ms = now_ms + period_ms;
+            }
+            if (combo_safe_distance <= SAFE_DETECT_RANGE && (int32_t) (now_ms - combo.safe_next_ms) >= 0) {
+                combo.safe_on_until_ms = now_ms + SAFE_BEEP_ON_MS;
+                combo.safe_next_ms = now_ms + safe_beep_period_ms(combo_safe_distance);
+                safe_pulse_start_ms = now_ms;
+            }
+            const bool bomb_on = (int32_t) (now_ms - combo.bomb_on_until_ms) < 0;
+            combo_safe_beep_on = (int32_t) (now_ms - combo.safe_on_until_ms) < 0;
+            const bool safe_on = !bomb_on && combo_safe_beep_on; // Bomb is heard if both are on
+            combo_source = bomb_on ? COMBO_SOURCE_BOMB : safe_on ? COMBO_SOURCE_SAFE : COMBO_SOURCE_NONE;
+            buzzer.on = bomb_on || safe_on;
+            buzzer_output(buzzer.on);
+            buzzer.next_change_ms = now_ms; // Checked every loop
             break;
         }
         case BeepPattern::SAFE_WRONG:
@@ -2410,10 +2461,10 @@ static void render_led_test()
 
 // ---------------------------------------------------------------------------
 // Safe picking game logic
-//   The pot turns a combination dial (0-99 over its 270 deg). Each round has a hidden target number.
-//   The proximity bar, LED rope and low beeps get stronger the closer the dial is to it.
-//   Numpad 0 tries the current number: right = next round, wrong = "WRONG!" and a low buzz.
-//   Crack every round to open the safe. Optional time limit; otherwise it's a stopwatch.
+//   The pot turns a combination dial (0-199 over its 270 deg). Each round has a hidden target number.
+//   The LED rope flashes and low beeps speed up the closer the dial is to it.
+//   Numpad 0 tries the current number: right = next round, wrong = a low buzz and a 5 s penalty.
+//   Crack every round to open the safe. Timed with a stopwatch.
 // ---------------------------------------------------------------------------
 
 #define SAFE_POT_REVERSED 0 // Set to 1 if the needle turns the opposite way to the knob
@@ -2422,8 +2473,7 @@ enum class SafePhase
 {
     IDLE,
     PICKING,
-    CRACKED,
-    TIMED_OUT
+    CRACKED
 };
 
 struct SafeGame
@@ -2435,7 +2485,6 @@ struct SafeGame
     uint32_t dial = 0;           // Number the needle points at
     uint32_t start_ms = 0;
     uint32_t end_ms = 0;
-    uint32_t time_limit_ms = 0;  // 0 = no limit
     const char* message = nullptr;   // "WRONG!" / "CLICK!"
     uint32_t message_until_ms = 0;
     uint32_t penalty_until_ms = 0;   // Non-zero while a wrong try is locking out the next one
@@ -2462,7 +2511,7 @@ static uint32_t safe_distance()
 
 static bool safe_on_target()
 {
-    return safe.phase == SafePhase::PICKING && safe_distance() <= configured_safe_tolerance;
+    return safe.phase == SafePhase::PICKING && safe_distance() <= SAFE_TOLERANCE;
 }
 
 // Distance used for feedback: 0 anywhere within the tolerance, so the fastest beeps and a full
@@ -2470,7 +2519,7 @@ static bool safe_on_target()
 static uint32_t safe_feedback_distance()
 {
     const uint32_t distance = safe_distance();
-    return distance <= configured_safe_tolerance ? 0 : distance - configured_safe_tolerance;
+    return distance <= SAFE_TOLERANCE ? 0 : distance - SAFE_TOLERANCE;
 }
 
 // 0.0 outside the detect range, 1.0 within the tolerance
@@ -2496,7 +2545,6 @@ static void start_safe_game(uint32_t now_ms)
     safe = SafeGame{};
     srand(time_us_32());
     safe.round_count = (uint8_t) configured_safe_rounds;
-    safe.time_limit_ms = configured_safe_time_limit_seconds * 1000u;
     start_pot_edit(); // Seeds the pot filter
     safe.dial = pot_band(safe_pot_raw(), SAFE_DIAL_MAX + 1);
     new_safe_target();
@@ -2520,12 +2568,6 @@ static void update_safe(uint32_t now_ms, char key)
 
     safe.dial = pot_to_value(safe_pot_raw(), safe.dial, 0, SAFE_DIAL_MAX, 1);
 
-    if (safe.time_limit_ms && now_ms - safe.start_ms >= safe.time_limit_ms) {
-        safe.phase = SafePhase::TIMED_OUT;
-        safe.end_ms = now_ms;
-        return;
-    }
-
     if (safe.penalty_until_ms != 0 && now_ms >= safe.penalty_until_ms) {
         safe.penalty_until_ms = 0;
     }
@@ -2533,7 +2575,7 @@ static void update_safe(uint32_t now_ms, char key)
         return;
     }
 
-    if (safe_distance() <= configured_safe_tolerance) {
+    if (safe_distance() <= SAFE_TOLERANCE) {
         safe.round++;
         if (safe.round >= safe.round_count) {
             safe.phase = SafePhase::CRACKED;
@@ -2552,9 +2594,9 @@ static void update_safe(uint32_t now_ms, char key)
 // Visual proximity flash (LED rope): on for each beep, solid within the tolerance
 static bool safe_light_on(uint32_t now_ms)
 {
-    return configured_safe_feedback != SAFE_FEEDBACK_SOUND &&
-           (safe_on_target() ||
-            (buzzer.pattern == BeepPattern::SAFE_PROXIMITY && now_ms - safe_pulse_start_ms < SAFE_LINE_FLASH_MS));
+    return safe_on_target() ||
+           ((buzzer.pattern == BeepPattern::SAFE_PROXIMITY || buzzer.pattern == BeepPattern::COMBO) &&
+            now_ms - safe_pulse_start_ms < SAFE_LINE_FLASH_MS);
 }
 
 static void draw_circle(int16_t center_x, int16_t center_y, int16_t radius)
@@ -2648,15 +2690,19 @@ static void draw_safe(uint32_t now_ms)
                 display.print((now_ms / SAFE_HINT_FLASH_MS) % 2u == 0u ? "SPIN" : "KNOB");
             }
 
-            const uint32_t elapsed_ms = now_ms - safe.start_ms;
+            // SAFE+BOMB shows the bomb (time left if SHOW TIME is on) instead of the stopwatch
+            const bool combo = active_mode == GameMode::COMBO;
             display.set_cursor(text_x, 3 * line_height);
-            if (safe.time_limit_ms) {
-                display.print("LEFT");
-                format_minutes_seconds(line, sizeof(line),
-                                       elapsed_ms < safe.time_limit_ms ? safe.time_limit_ms - elapsed_ms + 999u : 0);
+            if (combo) {
+                display.print("BOMB");
+                if (configured_bomb_show_time) {
+                    format_minutes_seconds(line, sizeof(line), bomb_remaining_ms(now_ms) + 999u);
+                } else {
+                    snprintf(line, sizeof(line), "ARMED");
+                }
             } else {
                 display.print("TIME");
-                format_minutes_seconds(line, sizeof(line), elapsed_ms);
+                format_minutes_seconds(line, sizeof(line), now_ms - safe.start_ms);
             }
             display.set_cursor(text_x, 4 * line_height);
             display.print(line);
@@ -2668,8 +2714,10 @@ static void draw_safe(uint32_t now_ms)
 
             display.set_cursor(text_x, 6 * line_height);
             display.print("0:TRY");
-            display.set_cursor(text_x, 7 * line_height);
-            display.print("E:QUIT");
+            if (!combo) { // Enter is locked while the bomb is armed
+                display.set_cursor(text_x, 7 * line_height);
+                display.print("E:QUIT");
+            }
             break;
         }
 
@@ -2686,19 +2734,11 @@ static void draw_safe(uint32_t now_ms)
             draw_controls_text("ENTER: MENU");
             break;
         }
-
-        case SafePhase::TIMED_OUT:
-            display.print("TIME'S UP!\n\r\n\r");
-            display.print("SAFE LOCKED\n\r\n\r");
-            snprintf(line, sizeof(line), "ROUNDS: %d/%d", safe.round, safe.round_count);
-            display.print(line);
-            draw_controls_text("ENTER: MENU");
-            break;
     }
 }
 
 // LED rope as a second proximity meter: flashes with the beeps, yellow (far) to blue (on target).
-// Flashes green when cracked, red when time runs out.
+// Flashes green when cracked.
 static void render_safe_leds(uint32_t now_ms)
 {
     uint32_t color = 0;
@@ -2716,10 +2756,8 @@ static void render_safe_leds(uint32_t now_ms)
             }
             break;
         case SafePhase::CRACKED:
-        case SafePhase::TIMED_OUT:
             if ((now_ms / ROUND_START_GO_FLASH_MS) % 2u == 0u) {
-                const float hue_deg = safe.phase == SafePhase::CRACKED ? 120.0f : 0.0f;
-                color = hsv_to_grb((uint16_t) (hue_deg * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
+                color = hsv_to_grb((uint16_t) (120.0f * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
                 lit_count = NUM_LEDS;
             }
             break;
@@ -2734,9 +2772,6 @@ static void render_safe_leds(uint32_t now_ms)
 
 static void update_safe_sound(uint32_t now_ms, bool in_menu)
 {
-    // VISUAL feedback keeps the proximity pattern running (it times the flashing line) but silent
-    safe_proximity_muted = configured_safe_feedback == SAFE_FEEDBACK_VISUAL;
-
     safe_sound_style = !in_menu;
 
     if (in_menu) {
@@ -2766,10 +2801,8 @@ static void update_safe_sound(uint32_t now_ms, bool in_menu)
             }
             break;
         case SafePhase::CRACKED:
-        case SafePhase::TIMED_OUT:
             if (!safe.end_sound_played) {
-                play_beep_pattern_once(safe.phase == SafePhase::CRACKED ? BeepPattern::DEFUSED : BeepPattern::GAME_OVER,
-                                       now_ms);
+                play_beep_pattern_once(BeepPattern::DEFUSED, now_ms);
                 safe.end_sound_played = true;
             } else {
                 stop_buzzer();
@@ -2782,8 +2815,103 @@ static void update_safe_sound(uint32_t now_ms, bool in_menu)
 }
 
 
-// Indicator LED extras on top of the beeps: numpad key flash, and slow blinking during the
-// last INDICATOR_TIME_WARNING_MS of a safe pick time limit
+// ---------------------------------------------------------------------------
+// SAFE+BOMB game logic
+//   START GAME arms the bomb straight away (no arm code): its timer and beeps start.
+//   SAFE stage: the Safe Pick game, with the bomb's time left on screen.
+//   CODE stage: once every round is cracked, the bomb defuse screen with a CODE LEN code.
+//   The bomb explodes if its timer runs out in either stage.
+// ---------------------------------------------------------------------------
+
+enum class ComboStage
+{
+    SAFE,
+    CODE // Also used for the bomb's end screens
+};
+
+ComboStage combo_stage = ComboStage::SAFE;
+bool combo_click_pending = false; // Play the safe's "cracked" click as the CODE stage starts
+
+static void start_combo_game(uint32_t now_ms)
+{
+    start_safe_game(now_ms); // Also seeds rand()
+
+    bomb = BombGame{};
+    bomb.bomb_time_ms = configured_bomb_time_seconds * 1000u;
+    new_bomb_code(configured_bomb_code_length);
+    bomb.armed_ms = now_ms;
+    bomb.phase = BombPhase::ARMED;
+    printf("Safe+bomb defuse code %s\n", bomb.code);
+
+    combo_stage = ComboStage::SAFE;
+    combo_click_pending = false;
+    combo_beeper = ComboBeeper{};
+    combo_beeper.bomb_next_ms = now_ms;
+    combo_beeper.safe_next_ms = now_ms;
+}
+
+// key is the numpad key pressed this loop, or 0
+static void update_combo(uint32_t now_ms, char key)
+{
+    if (combo_stage == ComboStage::SAFE) {
+        update_safe(now_ms, key);
+        update_bomb(now_ms, 0); // Only checks for the timer running out
+        if (bomb.phase == BombPhase::EXPLODED) {
+            safe.phase = SafePhase::IDLE;
+            combo_stage = ComboStage::CODE;
+        } else if (safe.phase == SafePhase::CRACKED) {
+            combo_stage = ComboStage::CODE;
+            combo_click_pending = true;
+        }
+    } else {
+        update_bomb(now_ms, key);
+    }
+}
+
+static void update_combo_sound(uint32_t now_ms, bool in_menu)
+{
+    // Armed bomb beeps (both stages): VOLUME as an AUTO sound level, capped so they don't blast your ears
+    const uint32_t bomb_level = bomb.phase == BombPhase::ARMED && !in_menu
+        ? std::min<uint32_t>(configured_beeper_volume_percent, COMBO_BOMB_SOUND_LEVEL_MAX) : 0;
+    buzzer_level_override = bomb_level;
+
+    if (in_menu) {
+        safe_sound_style = false;
+        safe.pending_sound = BeepPattern::NONE;
+        combo_click_pending = false;
+        stop_buzzer();
+        return;
+    }
+
+    // Safe one-shots (CLICK, WRONG, cracked) play quietly, as in Safe Pick
+    BeepPattern pending = safe.pending_sound;
+    safe.pending_sound = BeepPattern::NONE;
+    if (combo_click_pending) {
+        pending = BeepPattern::DEFUSED;
+        combo_click_pending = false;
+    }
+    if (bomb.phase == BombPhase::ARMED) {
+        if (pending != BeepPattern::NONE) {
+            safe_sound_style = true;
+            play_beep_pattern_once(pending, now_ms);
+            return;
+        }
+        if (buzzer.pattern == BeepPattern::DEFUSED || buzzer.pattern == BeepPattern::SAFE_WRONG) {
+            return; // Let it finish
+        }
+    }
+
+    safe_sound_style = false;
+    if (combo_stage == ComboStage::SAFE && bomb.phase == BombPhase::ARMED) {
+        start_beep_pattern(BeepPattern::COMBO, now_ms);
+    } else {
+        update_bomb_sound(now_ms); // CODE stage beeps and the end sounds, same as the bomb game
+        buzzer_level_override = bomb_level; // update_bomb_sound clears it (not a TTT bomb)
+    }
+}
+
+
+// Indicator LED extras on top of the beeps: numpad key flash and the green LED test
 static uint32_t indicator_key_flash_until_ms = 0;
 
 static void update_indicator_extra(uint32_t now_ms, bool in_menu)
@@ -2794,14 +2922,6 @@ static void update_indicator_extra(uint32_t now_ms, bool in_menu)
         on = green_led_test_on(now_ms);
     }
 
-    if (!in_menu && active_mode == GameMode::SAFE && safe.phase == SafePhase::PICKING) {
-        const uint32_t elapsed_ms = now_ms - safe.start_ms;
-        const bool time_warning = safe.time_limit_ms != 0 &&
-                                  safe.time_limit_ms - std::min(elapsed_ms, safe.time_limit_ms) <= INDICATOR_TIME_WARNING_MS;
-        if (time_warning && (now_ms / INDICATOR_SLOW_BLINK_MS) % 2u == 0u) {
-            on = true;
-        }
-    }
     indicator_extra_on = on;
 }
 
@@ -2911,6 +3031,10 @@ int main() {
             update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
         } else if (active_mode == GameMode::SAFE) {
             update_buzzer(now_ms, safe_feedback_distance(), SAFE_DETECT_RANGE);
+        } else if (active_mode == GameMode::COMBO) {
+            combo_safe_distance = (combo_stage == ComboStage::SAFE && safe.phase == SafePhase::PICKING)
+                ? safe_feedback_distance() : SAFE_DETECT_RANGE + 1;
+            update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
         } else {
             update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
         }
@@ -2962,15 +3086,17 @@ int main() {
             indicator_key_flash_until_ms = now_ms + INDICATOR_KEY_FLASH_MS;
         }
 
-        const bool bomb_armed = active_mode == GameMode::BOMB && bomb.phase == BombPhase::ARMED;
+        const bool bomb_armed = (active_mode == GameMode::BOMB || active_mode == GameMode::COMBO) &&
+                                bomb.phase == BombPhase::ARMED;
 
         // Numpad 0 works as Enter, except where the digits are being used
         // (numpad test screen, typing the bomb code)
         const bool bomb_code_entry = active_mode == GameMode::BOMB &&
             (bomb.phase == BombPhase::ARMING || bomb.phase == BombPhase::ARMED);
         const bool safe_game = active_mode == GameMode::SAFE && safe.phase != SafePhase::IDLE; // 0 tries a number; only Enter leaves
+        const bool combo_game = active_mode == GameMode::COMBO && bomb.phase == BombPhase::ARMED; // 0 tries / types
         const bool numpad_digits_in_use = (menu_active && numpad_test_active) ||
-                                          (!menu_active && (bomb_code_entry || safe_game));
+                                          (!menu_active && (bomb_code_entry || safe_game || combo_game));
         const uint16_t zero_bit = numpad_key_bit('0');
         if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
             btn_pressed[BUTTON_ENTER] = 1;
@@ -3022,20 +3148,36 @@ int main() {
             bomb = BombGame{};
             start_safe_game(now_ms);
         }
+        if (combo_start_requested) {
+            combo_start_requested = false;
+            game = KothGame{};
+            start_combo_game(now_ms);
+        }
 
         update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
 
         // Numpad keys go to the bomb only while its screen is showing
         const char numpad_key = menu_active ? 0 : numpad_get_key();
-        update_bomb(now_ms, numpad_key);
+        if (active_mode == GameMode::BOMB) {
+            update_bomb(now_ms, numpad_key);
+        }
         if (!menu_active && active_mode == GameMode::SAFE) {
             update_safe(now_ms, numpad_key);
+        }
+        if (!menu_active && active_mode == GameMode::COMBO) {
+            update_combo(now_ms, numpad_key);
         }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {
                 draw_bomb(now_ms);
             } else if (active_mode == GameMode::SAFE) {
                 draw_safe(now_ms);
+            } else if (active_mode == GameMode::COMBO) {
+                if (combo_stage == ComboStage::SAFE) {
+                    draw_safe(now_ms);
+                } else {
+                    draw_bomb(now_ms);
+                }
             } else {
                 draw_koth_debug(now_ms);
             }
@@ -3085,7 +3227,8 @@ int main() {
         const int phase_index = (int) phase;
         if (menu_active && led_test_active) {
             render_led_test();
-        } else if (!menu_active && active_mode == GameMode::SAFE) {
+        } else if (!menu_active && (active_mode == GameMode::SAFE ||
+                                    (active_mode == GameMode::COMBO && combo_stage == ComboStage::SAFE))) {
             render_safe_leds(now_ms);
         } else {
             render_rope(blue_team_color,
@@ -3130,6 +3273,8 @@ int main() {
             update_bomb_sound(now_ms);
         } else if (active_mode == GameMode::SAFE) {
             update_safe_sound(now_ms, menu_active);
+        } else if (active_mode == GameMode::COMBO) {
+            update_combo_sound(now_ms, menu_active);
         } else if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
         } else if((red_capping && (!game.red_leading && overtime_active))){
