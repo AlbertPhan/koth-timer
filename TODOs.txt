@@ -60,6 +60,15 @@ Gamemodes:
     [x] Get working main menu to swap between sub menus
     [x] Include Back to go back a menu
 
+[x] Safe Picking 
+    This game mode should emulate what it is like to use a dial combo lock and try to break into the safe using audio or visual feedback.
+    Lets use the analog gauge from the pico-oled library.
+    For visual feedback we can try using a simple bar that grows in size based on how close you are to the correct number
+    For sound feedback, we can beep faster (using the low beep otherwise it's too loud) based on how close you are.
+    numbers: 3-10 rounds of "picking" the dial.
+    For the dial, have a circle and rotate the needle.
+    This is using the pot for playing, so we must think about the restricted movement of only 270deg
+
 
 [x] Added debug info back into screen during gameplay
 [x] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog

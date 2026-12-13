@@ -52,6 +52,11 @@ extern "C" {
 #define RED_BUTTON_PIN 6
 #define ENTER_BUTTON_PIN 17
 #define BUZZER_PIN 7
+#define INDICATOR_LED_PIN 14 // Green indicator LED: lit with the beeps in every game, plus the extras below
+#define INDICATOR_BOOT_BLINK_MS 200   // One blink at power-on
+#define INDICATOR_KEY_FLASH_MS 80     // Brief flash on each numpad key press
+#define INDICATOR_SLOW_BLINK_MS 250   // Blink during the last seconds of a safe pick time limit
+#define INDICATOR_TIME_WARNING_MS 10000
 #define THROTTLE_ADC_GPIO 26
 #define THROTTLE_ADC_CHANNEL 0
 #define ADC_OVERSAMPLE_COUNT 16
@@ -84,13 +89,17 @@ extern "C" {
 #define POT_HYSTERESIS_COUNTS 40
 // Pot smoothing: each new reading moves the filtered value 1/2^POT_FILTER_SHIFT of the way (higher = smoother, slower)
 #define POT_FILTER_SHIFT 2
+// Pot deadzones: readings at or below POT_RAW_MIN count as 0 and at or above POT_RAW_MAX as full scale,
+// so both ends of the knob are easy to reach. Adjust to the pot's real end readings.
+#define POT_RAW_MIN 150
+#define POT_RAW_MAX 3950
 #define MENU_VALUE_BLINK_MS 300 // Blink rate of the value the pot is controlling
 
 // Beeper
 #define BUZZER_PWM_FREQ_HZ 20000 // PWM rate used to chop the active buzzer's supply for lower volume
-#define BEEPER_VOLUME_MIN_PERCENT 10
+#define BEEPER_VOLUME_MIN_PERCENT 1
 #define BEEPER_VOLUME_MAX_PERCENT 100
-#define BEEPER_VOLUME_STEP_PERCENT 5
+#define BEEPER_VOLUME_STEP_PERCENT 1 // 1% steps for finding the quietest usable volume
 #define DEFAULT_BEEPER_VOLUME_PERCENT 100 // 100% = pin held high, same as a plain on/off buzzer
 // Tones: LOW and MEDIUM chop the active buzzer at an audible rate, mixing a lower tone with its
 // built-in one. HIGH is the plain buzzer.
@@ -135,6 +144,31 @@ extern "C" {
 #define TTT_VOLUME_MIN_PERCENT 20 // At the longest bomb time
 #define TTT_DEFUSE_LENGTH_MIN BOMB_CODE_LENGTH_MIN // Defuse code length at the shortest bomb time (CODE LEN is used at the longest)
 #define TTT_BEEP_PERIOD_DIVISOR 30 // Beep period = seconds left / 30 (from the TTT C4)
+// Safe picking
+#define SAFE_DIAL_MAX 199           // Dial numbers 0-199 across the pot's 270 deg
+#define SAFE_TOLERANCE_MAX 5        // TOL menu setting range (temporary, for tuning)
+#define DEFAULT_SAFE_TOLERANCE 1    // Within this many numbers of the target counts as on it
+#define SAFE_DETECT_RANGE 50        // Feedback starts within this many numbers of the target
+#define SAFE_MIN_TARGET_GAP 40      // Each new target is at least this far from the last
+#define SAFE_BEEP_VOLUME_PERCENT 2  // All safe pick sounds use the LOW tone at this volume
+#define SAFE_WRONG_PENALTY_MS 5000  // After a wrong try, no trying again for this long
+#define SAFE_WAIT_FLASH_MS 250      // "WAIT" flash interval during the penalty
+#define SAFE_LINE_FLASH_MS 80       // LED rope flash stays on this long per beep (longer than one loop, so every beep is shown)
+#define SAFE_ROUNDS_MIN 1
+#define SAFE_ROUNDS_MAX 10
+#define DEFAULT_SAFE_ROUNDS 3
+#define SAFE_TIME_LIMIT_MAX_SECONDS 600 // 0 = OFF (stopwatch)
+#define SAFE_TIME_LIMIT_STEP_SECONDS 30
+#define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
+#define SAFE_BEEP_ON_MS 40
+#define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
+#define SAFE_BEEP_PERIOD_NEAR_MS 80  // Beep period on the target
+#define SAFE_WRONG_BEEP_MS 400
+#define SAFE_LED_BRIGHTNESS 80
+#define SAFE_HUE_FAR_DEG 60         // LED hue (yellow) at SAFE_HUE_RANGE or more from the target
+#define SAFE_HUE_NEAR_DEG 240       // LED hue (blue) within the tolerance
+#define SAFE_HUE_RANGE 10           // Hue shifts over this many numbers outside the tolerance
+#define SAFE_HINT_FLASH_MS 500   // "SPIN" / "KNOB" alternate at this interval
 #define TTT_BEEP_ON_MS 100         // Beep length, shortened to half the period when beeps get faster than that
 
 #define ROUND_START_TIME 10 // Time for the round start countdown
@@ -342,9 +376,15 @@ enum MenuItemID
     BOMB_START,
     BOMB_SHOW_TIME,
     BOMB_TTT_MODE,
+    SAFE_START,
+    SAFE_ROUNDS,
+    SAFE_FEEDBACK,
+    SAFE_TIME_LIMIT,
+    SAFE_TOLERANCE,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
     LED_TEST,
+    GREEN_LED_TEST,
     BEEPER_TEST,
     BEEPER_VOLUME,
     BEEPER_ENABLED,
@@ -417,16 +457,29 @@ MenuScreen beeper_menu_screen("BEEPER", beeper_menu_items);
 MenuItem system_menu_items[] = {
     MenuItem("NUMPAD TEST", ACTION, NUMPAD_TEST),
     MenuItem("LED TEST", ACTION, LED_TEST),
+    MenuItem("GREEN LED TEST", ACTION, GREEN_LED_TEST),
     MenuItem("BEEPER", &beeper_menu_screen),
     MenuItem("ENTER BOOT", ACTION, ENTER_BOOTLOADER),
     MenuItem("BACK", BACK),
 };
 MenuScreen system_menu_screen("SYSTEM", system_menu_items);
 
+// Safe picking menu
+MenuItem safe_pick_menu_items[] = {
+    MenuItem("START GAME", ACTION, SAFE_START),
+    MenuItem("ROUNDS", EDIT_VALUE, SAFE_ROUNDS),
+    MenuItem("FEEDBACK", EDIT_VALUE, SAFE_FEEDBACK),
+    MenuItem("LIMIT", EDIT_VALUE, SAFE_TIME_LIMIT),
+    MenuItem("TOL", EDIT_VALUE, SAFE_TOLERANCE), // TEMP: for tuning
+    MenuItem("BACK", BACK),
+};
+MenuScreen safe_pick_menu_screen("SAFE PICK", safe_pick_menu_items);
+
 // Main menu
 MenuItem main_menu_items[] = {
     MenuItem("CLASSIC KOTH", &classic_koth_menu_screen),
     MenuItem("BOMB DEFUSE", &bomb_defuse_menu_screen),
+    MenuItem("SAFE PICK", &safe_pick_menu_screen),
     MenuItem("SYSTEM", &system_menu_screen),
 };
 MenuScreen main_menu_screen("GAME MODE", main_menu_items);
@@ -446,6 +499,15 @@ bool numpad_test_active = false;
 char numpad_test_last_key = '-';
 uint32_t numpad_test_press_count = 0;
 
+// Green indicator LED test screen (System menu): the LED blinks until Enter is pressed
+#define GREEN_LED_TEST_BLINK_MS 500
+bool green_led_test_active = false;
+
+static bool green_led_test_on(uint32_t now_ms)
+{
+    return (now_ms / GREEN_LED_TEST_BLINK_MS) % 2u == 0u;
+}
+
 // Game settings (edited from the menus)
 uint32_t configured_round_time_seconds = DEFAULT_ROUND_TIME;
 uint32_t configured_win_time_seconds = DEFAULT_WIN_TIME;
@@ -454,6 +516,12 @@ uint32_t configured_bomb_arm_length = DEFAULT_BOMB_ARM_LENGTH;
 uint32_t configured_bomb_time_seconds = DEFAULT_BOMB_TIME;
 uint32_t configured_bomb_show_time = 0; // TOGGLE: show seconds left on the armed screen
 uint32_t configured_bomb_ttt_mode = 0;  // TOGGLE: TTT-style bomb (pot sets the time while arming)
+uint32_t configured_safe_rounds = DEFAULT_SAFE_ROUNDS;
+enum SafeFeedback { SAFE_FEEDBACK_ALL, SAFE_FEEDBACK_VISUAL, SAFE_FEEDBACK_SOUND, SAFE_FEEDBACK_COUNT };
+static const char* const safe_feedback_names[SAFE_FEEDBACK_COUNT] = {"ALL", "VISUAL", "SOUND"};
+uint32_t configured_safe_feedback = SAFE_FEEDBACK_ALL; // VISUAL = screen bar + LEDs
+uint32_t configured_safe_time_limit_seconds = 0;       // 0 = OFF (stopwatch)
+uint32_t configured_safe_tolerance = DEFAULT_SAFE_TOLERANCE;
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
 
@@ -573,11 +641,13 @@ struct BombGame
 
 BombGame bomb;
 bool bomb_start_requested = false; // Set by the menu, handled by the main loop
+bool safe_start_requested = false;
 
 enum class GameMode
 {
     KOTH,
-    BOMB
+    BOMB,
+    SAFE
 };
 
 GameMode active_mode = GameMode::KOTH;
@@ -602,6 +672,7 @@ struct MenuValue
     uint32_t step;
     const char* unit;
     const char* const* labels = nullptr; // If set, shown instead of the number: labels[value]
+    const char* zero_label = nullptr;    // If set, shown instead of the number when the value is 0 (e.g. "OFF")
 };
 
 // Returns the setting an EDIT_VALUE item controls, or nullptr if it has none.
@@ -613,6 +684,10 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue bomb_code_length = {&configured_bomb_code_length, BOMB_CODE_LENGTH_MIN, BOMB_CODE_LENGTH_MAX, BOMB_CODE_LENGTH_STEP, ""};
     static const MenuValue bomb_show_time = {&configured_bomb_show_time, 0, 1, 1, ""};
     static const MenuValue bomb_ttt_mode = {&configured_bomb_ttt_mode, 0, 1, 1, ""};
+    static const MenuValue safe_rounds = {&configured_safe_rounds, SAFE_ROUNDS_MIN, SAFE_ROUNDS_MAX, 1, ""};
+    static const MenuValue safe_feedback = {&configured_safe_feedback, 0, SAFE_FEEDBACK_COUNT - 1, 1, "", safe_feedback_names};
+    static const MenuValue safe_tolerance = {&configured_safe_tolerance, 0, SAFE_TOLERANCE_MAX, 1, ""};
+    static const MenuValue safe_time_limit = {&configured_safe_time_limit_seconds, 0, SAFE_TIME_LIMIT_MAX_SECONDS, SAFE_TIME_LIMIT_STEP_SECONDS, "s", nullptr, "OFF"};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
@@ -626,6 +701,10 @@ static const MenuValue* menu_value(MenuItemID id)
         case BOMB_TIME:        return &bomb_time;
         case BOMB_SHOW_TIME:   return &bomb_show_time;
         case BOMB_TTT_MODE:    return &bomb_ttt_mode;
+        case SAFE_ROUNDS:      return &safe_rounds;
+        case SAFE_FEEDBACK:    return &safe_feedback;
+        case SAFE_TIME_LIMIT:  return &safe_time_limit;
+        case SAFE_TOLERANCE:   return &safe_tolerance;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
@@ -637,6 +716,8 @@ static void print_setting_value(const MenuValue& setting)
 {
     if (setting.labels) {
         display.print(setting.labels[*setting.value]);
+    } else if (setting.zero_label && *setting.value == 0) {
+        display.print(setting.zero_label);
     } else {
         display.print_num("%d", *setting.value);
         display.print(setting.unit);
@@ -669,7 +750,8 @@ static void enter_bootloader()
     display.set_cursor(0, 0);
     display.print("Entering\n\rBootloader...");
     display.render();
-    reset_usb_boot(0, 0);
+    gpio_put(INDICATOR_LED_PIN, 1);
+    reset_usb_boot(1u << INDICATOR_LED_PIN, 0); // Bootrom lights the LED on USB activity (while flashing)
 }
 
 static void draw_controls_text(const char* text)
@@ -715,6 +797,15 @@ static void draw_menu_scrollbar(uint8_t item_count)
 void draw_menu()
 {
     MenuItem& selected = selected_menu_item();
+
+    if (green_led_test_active) {
+        const bool led_on = green_led_test_on(to_ms_since_boot(get_absolute_time()));
+        display.print("GREEN LED TEST\n\r\n\r");
+        display.print("BLINKING\n\r");
+        display.print(led_on ? "LED: ON" : "LED: OFF");
+        draw_controls_text("0/ENTER: EXIT");
+        return;
+    }
 
     if (numpad_test_active) {
         // Keypad grid with held keys in brackets, e.g. " 1 [2] 3 "
@@ -845,9 +936,17 @@ static const MenuItem* hover_item = nullptr; // Value item the pot is currently 
 // Smoothed pot reading in 1/16 ADC counts
 static uint32_t pot_filtered_x16 = 0;
 
+// Pot reading (0-4095) with the end deadzones applied
+static uint16_t read_pot_raw()
+{
+    const int32_t raw = read_adc_averaged();
+    const int32_t scaled = (raw - POT_RAW_MIN) * 4095 / (POT_RAW_MAX - POT_RAW_MIN);
+    return (uint16_t) std::clamp<int32_t>(scaled, 0, 4095);
+}
+
 static void start_pot_edit()
 {
-    edit_pot_start_raw = read_adc_averaged();
+    edit_pot_start_raw = read_pot_raw();
     edit_pot_engaged = false;
     pot_filtered_x16 = (uint32_t) edit_pot_start_raw << 4;
 }
@@ -855,7 +954,7 @@ static void start_pot_edit()
 // Reads the pot through a simple running-average filter
 static uint16_t read_pot_filtered()
 {
-    int32_t raw_x16 = (int32_t) read_adc_averaged() << 4;
+    int32_t raw_x16 = (int32_t) read_pot_raw() << 4;
     int32_t filtered = (int32_t) pot_filtered_x16;
     filtered += (raw_x16 - filtered) >> POT_FILTER_SHIFT;
     pot_filtered_x16 = (uint32_t) filtered;
@@ -915,6 +1014,14 @@ static void update_value_from_pot(const MenuValue& setting)
 void handle_menu()
 {
     MenuItem& selected = selected_menu_item();
+
+    // Green LED test screen: blinks until Enter is pressed
+    if (green_led_test_active) {
+        if (btn_pressed[BUTTON_ENTER]) {
+            green_led_test_active = false;
+        }
+        return;
+    }
 
     // Numpad test screen: show keys until Enter is pressed
     if (numpad_test_active) {
@@ -1014,11 +1121,18 @@ void handle_menu()
                     active_mode = GameMode::BOMB;
                     bomb_start_requested = true;
                     menu_active = false;
+                } else if (selected.item_id == SAFE_START) {
+                    printf("Safe game start\n");
+                    active_mode = GameMode::SAFE;
+                    safe_start_requested = true;
+                    menu_active = false;
                 } else if (selected.item_id == LED_TEST) {
                     led_test_active = true;
                     start_pot_edit();
                 } else if (selected.item_id == BEEPER_TEST) {
                     beeper_test_requested = true;
+                } else if (selected.item_id == GREEN_LED_TEST) {
+                    green_led_test_active = true;
                 } else if (selected.item_id == NUMPAD_TEST) {
                     numpad_test_active = true;
                     numpad_test_last_key = '-';
@@ -1064,6 +1178,8 @@ enum class BeepPattern {
     GAME_OVER,
     OVERTIME,  // Beeps speed up from 1 Hz to 7 Hz as the countdown runs out
     TTT_BOMB,  // Beep period = seconds left / TTT_BEEP_PERIOD_DIVISOR
+    SAFE_PROXIMITY, // Safe picking: beeps faster the closer the dial is to the target (low tone)
+    SAFE_WRONG,     // Safe picking: one long low beep, once
     DEFUSED,   // Three quick beeps, once
     TEST_BEEP  // One beep, once (System > Beeper > Test beep)
 };
@@ -1083,6 +1199,11 @@ static BuzzerState buzzer;
 // LOW/MEDIUM tone: PWM runs at the tone frequency with up to 50% duty (scaled by volume), mixing that
 //                  tone with the active buzzer's built-in one.
 static uint16_t buzzer_pwm_wrap = 0;
+static bool indicator_follows_beeper = false; // Set each loop: the indicator LED lights with every beep (in a game, not the menus)
+static bool indicator_extra_on = false;       // Set each loop: key flash / penalty / time warning blinks
+static bool safe_sound_style = false;     // Safe pick in play: every sound uses the LOW tone at SAFE_BEEP_VOLUME_PERCENT
+static uint32_t safe_pulse_start_ms = 0;   // When the last proximity beep started (times the flashing line)
+static bool safe_proximity_muted = false; // Safe VISUAL feedback: the proximity pattern runs silently to time the flashes
 static uint32_t buzzer_volume_override_percent = 0; // Non-zero replaces the VOLUME setting (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
@@ -1118,14 +1239,21 @@ static void buzzer_init() {
 // Red capping uses the medium tone and Blue capping the high tone so teams can tell them apart.
 // Everything else uses the TONE setting.
 static BeepTone current_beep_tone() {
+    if (safe_sound_style) {
+        return TONE_LOW;
+    }
     switch (buzzer.pattern) {
         case BeepPattern::TRIPLE_ONE_HZ: return TONE_MEDIUM; // Red capping
         case BeepPattern::DOUBLE_ONE_HZ: return TONE_HIGH;   // Blue capping
+        case BeepPattern::SAFE_PROXIMITY:
+        case BeepPattern::SAFE_WRONG:    return TONE_LOW;    // Quieter, so it can run constantly
         default:                         return (BeepTone) configured_beeper_tone;
     }
 }
 
 static void buzzer_output(bool on) {
+    // Follows the beep pattern even when the sound is muted (SOUND off or safe VISUAL feedback)
+    gpio_put(INDICATOR_LED_PIN, (indicator_follows_beeper && on) || indicator_extra_on);
     const BeepTone tone = current_beep_tone();
     const bool tone_on = tone != TONE_HIGH;
     buzzer_set_pwm_freq(tone == TONE_LOW ? BEEPER_TONE_LOW_HZ
@@ -1133,10 +1261,14 @@ static void buzzer_output(bool on) {
                       : BUZZER_PWM_FREQ_HZ);
 
     uint32_t level = 0;
-    if (on && configured_beeper_enabled) {
+    const bool muted = safe_proximity_muted && buzzer.pattern == BeepPattern::SAFE_PROXIMITY;
+    if (on && configured_beeper_enabled && !muted) {
         const uint32_t full = (uint32_t) buzzer_pwm_wrap + 1u;
-        const uint32_t volume_percent = buzzer_volume_override_percent ? buzzer_volume_override_percent
-                                                                       : configured_beeper_volume_percent;
+        uint32_t volume_percent = buzzer_volume_override_percent ? buzzer_volume_override_percent
+                                                                 : configured_beeper_volume_percent;
+        if (safe_sound_style) {
+            volume_percent = SAFE_BEEP_VOLUME_PERCENT;
+        }
         level = tone_on
             ? full * volume_percent / 200u  // up to 50% duty square wave
             : full * volume_percent / 100u;
@@ -1369,6 +1501,33 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
                 } else {
                     buzzer.pattern = BeepPattern::NONE;
                 }
+            }
+            break;
+        case BeepPattern::SAFE_PROXIMITY:
+        {
+            // countdown_remaining_ms = distance to the target, countdown_total_ms = detect range
+            float closeness = 1.0f - (float) countdown_remaining_ms / (float) countdown_total_ms;
+            closeness = std::clamp(closeness, 0.0f, 1.0f);
+            const uint32_t period_ms = SAFE_BEEP_PERIOD_FAR_MS
+                - (uint32_t) ((SAFE_BEEP_PERIOD_FAR_MS - SAFE_BEEP_PERIOD_NEAR_MS) * closeness * closeness);
+
+            buzzer.on = !buzzer.on;
+            buzzer_output(buzzer.on);
+            if (buzzer.on) {
+                safe_pulse_start_ms = now_ms;
+            }
+            buzzer.next_change_ms = now_ms + (buzzer.on ? SAFE_BEEP_ON_MS : period_ms - SAFE_BEEP_ON_MS);
+            break;
+        }
+        case BeepPattern::SAFE_WRONG:
+            if (!buzzer.on) {
+                buzzer.on = true;
+                buzzer_output(true);
+                buzzer.next_change_ms = now_ms + SAFE_WRONG_BEEP_MS;
+            } else {
+                buzzer.on = false;
+                buzzer_output(false);
+                buzzer.pattern = BeepPattern::NONE;
             }
             break;
         case BeepPattern::TEST_BEEP:
@@ -2203,6 +2362,403 @@ static void render_led_test()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Safe picking game logic
+//   The pot turns a combination dial (0-99 over its 270 deg). Each round has a hidden target number.
+//   The proximity bar, LED rope and low beeps get stronger the closer the dial is to it.
+//   Numpad 0 tries the current number: right = next round, wrong = "WRONG!" and a low buzz.
+//   Crack every round to open the safe. Optional time limit; otherwise it's a stopwatch.
+// ---------------------------------------------------------------------------
+
+#define SAFE_POT_REVERSED 0 // Set to 1 if the needle turns the opposite way to the knob
+
+enum class SafePhase
+{
+    IDLE,
+    PICKING,
+    CRACKED,
+    TIMED_OUT
+};
+
+struct SafeGame
+{
+    SafePhase phase = SafePhase::IDLE;
+    uint8_t round = 0;           // Rounds cracked so far
+    uint8_t round_count = 0;
+    uint32_t target = 0;
+    uint32_t dial = 0;           // Number the needle points at
+    uint32_t start_ms = 0;
+    uint32_t end_ms = 0;
+    uint32_t time_limit_ms = 0;  // 0 = no limit
+    const char* message = nullptr;   // "WRONG!" / "CLICK!"
+    uint32_t message_until_ms = 0;
+    uint32_t penalty_until_ms = 0;   // Non-zero while a wrong try is locking out the next one
+    BeepPattern pending_sound = BeepPattern::NONE; // One-shot sound to play next loop
+    bool end_sound_played = false;
+};
+
+SafeGame safe;
+analog_gauge safe_dial(&display);
+
+static uint16_t safe_pot_raw()
+{
+    uint16_t raw = read_pot_filtered();
+    return SAFE_POT_REVERSED ? (uint16_t) (4095u - raw) : raw;
+}
+
+static uint32_t safe_distance()
+{
+    if (safe.phase != SafePhase::PICKING) {
+        return SAFE_DETECT_RANGE;
+    }
+    return safe.dial > safe.target ? safe.dial - safe.target : safe.target - safe.dial;
+}
+
+static bool safe_on_target()
+{
+    return safe.phase == SafePhase::PICKING && safe_distance() <= configured_safe_tolerance;
+}
+
+// Distance used for feedback: 0 anywhere within the tolerance, so the fastest beeps and a full
+// LED meter start as soon as a try would succeed
+static uint32_t safe_feedback_distance()
+{
+    const uint32_t distance = safe_distance();
+    return distance <= configured_safe_tolerance ? 0 : distance - configured_safe_tolerance;
+}
+
+// 0.0 outside the detect range, 1.0 within the tolerance
+static float safe_closeness()
+{
+    float closeness = 1.0f - (float) safe_feedback_distance() / SAFE_DETECT_RANGE;
+    return std::clamp(closeness, 0.0f, 1.0f);
+}
+
+// Picks a target at least SAFE_MIN_TARGET_GAP away from where the dial is now
+static void new_safe_target()
+{
+    uint32_t target;
+    do {
+        target = (uint32_t) (rand() % (SAFE_DIAL_MAX + 1));
+    } while ((target > safe.dial ? target - safe.dial : safe.dial - target) < SAFE_MIN_TARGET_GAP);
+    safe.target = target;
+    printf("Safe round %d target %lu\n", safe.round + 1, (unsigned long) target);
+}
+
+static void start_safe_game(uint32_t now_ms)
+{
+    safe = SafeGame{};
+    srand(time_us_32());
+    safe.round_count = (uint8_t) configured_safe_rounds;
+    safe.time_limit_ms = configured_safe_time_limit_seconds * 1000u;
+    start_pot_edit(); // Seeds the pot filter
+    safe.dial = pot_band(safe_pot_raw(), SAFE_DIAL_MAX + 1);
+    new_safe_target();
+    safe.start_ms = now_ms;
+    safe.phase = SafePhase::PICKING;
+    stop_buzzer();
+}
+
+static void show_safe_message(const char* message, uint32_t now_ms)
+{
+    safe.message = message;
+    safe.message_until_ms = now_ms + SAFE_MESSAGE_MS;
+}
+
+// key is the numpad key pressed this loop, or 0
+static void update_safe(uint32_t now_ms, char key)
+{
+    if (safe.phase != SafePhase::PICKING) {
+        return;
+    }
+
+    safe.dial = pot_to_value(safe_pot_raw(), safe.dial, 0, SAFE_DIAL_MAX, 1);
+
+    if (safe.time_limit_ms && now_ms - safe.start_ms >= safe.time_limit_ms) {
+        safe.phase = SafePhase::TIMED_OUT;
+        safe.end_ms = now_ms;
+        return;
+    }
+
+    if (safe.penalty_until_ms != 0 && now_ms >= safe.penalty_until_ms) {
+        safe.penalty_until_ms = 0;
+    }
+    if (key != '0' || safe.penalty_until_ms != 0) {
+        return;
+    }
+
+    if (safe_distance() <= configured_safe_tolerance) {
+        safe.round++;
+        if (safe.round >= safe.round_count) {
+            safe.phase = SafePhase::CRACKED;
+            safe.end_ms = now_ms;
+        } else {
+            new_safe_target();
+            show_safe_message("CLICK!", now_ms);
+            safe.pending_sound = BeepPattern::DEFUSED;
+        }
+    } else {
+        safe.penalty_until_ms = now_ms + SAFE_WRONG_PENALTY_MS;
+        safe.pending_sound = BeepPattern::SAFE_WRONG;
+    }
+}
+
+// Visual proximity flash (LED rope): on for each beep, solid within the tolerance
+static bool safe_light_on(uint32_t now_ms)
+{
+    return configured_safe_feedback != SAFE_FEEDBACK_SOUND &&
+           (safe_on_target() ||
+            (buzzer.pattern == BeepPattern::SAFE_PROXIMITY && now_ms - safe_pulse_start_ms < SAFE_LINE_FLASH_MS));
+}
+
+static void draw_circle(int16_t center_x, int16_t center_y, int16_t radius)
+{
+    // Midpoint circle
+    int16_t x = radius;
+    int16_t y = 0;
+    int16_t error = 1 - radius;
+    while (x >= y) {
+        const int points[8][2] = {
+            { x,  y}, { y,  x}, {-y,  x}, {-x,  y},
+            {-x, -y}, {-y, -x}, { y, -x}, { x, -y},
+        };
+        for (const auto& point : points) {
+            display.draw_pixel((uint8_t) (center_x + point[0]), (uint8_t) (center_y + point[1]));
+        }
+        y++;
+        if (error < 0) {
+            error += 2 * y + 1;
+        } else {
+            x--;
+            error += 2 * (y - x) + 1;
+        }
+    }
+}
+
+// "M:SS"
+static void format_minutes_seconds(char* buffer, size_t size, uint32_t ms)
+{
+    const uint32_t seconds = ms / 1000u;
+    snprintf(buffer, size, "%lu:%02lu", (unsigned long) (seconds / 60u), (unsigned long) (seconds % 60u));
+}
+
+static void draw_safe(uint32_t now_ms)
+{
+    char line[DISPLAY_CHARS_PER_LINE + 1];
+    const uint8_t line_height = display.get_font_height();
+
+    switch (safe.phase) {
+        case SafePhase::IDLE:
+            break;
+
+        case SafePhase::PICKING:
+        {
+            // Dial: circle with ticks every 10 numbers; the 270 deg sweep matches the knob, gap at the bottom
+            const int16_t center_x = 30;
+            const int16_t center_y = 31;
+            draw_circle(center_x, center_y, 30);
+            draw_circle(center_x, center_y, 2);
+            safe_dial.set_position(center_x, center_y);
+            safe_dial.set_scale(0, SAFE_DIAL_MAX, 135, 405);
+            safe_dial.set_markers(10, 27, 4, 0);
+            safe_dial.set_value((float) safe.dial);
+            safe_dial.draw();
+
+            // Penalty bar between the dial (x 0-60) and the text (x 72+)
+            const bool penalty = safe.penalty_until_ms != 0 && now_ms < safe.penalty_until_ms;
+            if (penalty) {
+                // Penalty countdown: shrinks from full height to nothing
+                const uint32_t left_ms = safe.penalty_until_ms - now_ms;
+                const uint8_t height = (uint8_t) (left_ms * DISPLAY_HEIGHT / SAFE_WRONG_PENALTY_MS);
+                if (height > 0) {
+                    for (uint8_t x = 63; x <= 68; x++) {
+                        display.draw_fast_vline(DISPLAY_HEIGHT - height, DISPLAY_HEIGHT - 1, x);
+                    }
+                }
+            }
+
+            // Right column: 7 characters from x = 72
+            const uint8_t text_x = 72;
+            if (penalty) {
+                // Flashing WAIT and the penalty seconds left (tenths) replace the round and hint
+                if ((now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
+                    display.set_cursor(text_x, 0);
+                    display.print("WAIT");
+                }
+                const uint32_t tenths_left = (safe.penalty_until_ms - now_ms + 99u) / 100u;
+                snprintf(line, sizeof(line), "%lu.%lus",
+                         (unsigned long) (tenths_left / 10u), (unsigned long) (tenths_left % 10u));
+                display.set_cursor(text_x, line_height);
+                display.print(line);
+            } else {
+                display.set_cursor(text_x, 0);
+                display.print("ROUND");
+                snprintf(line, sizeof(line), "%d/%d", safe.round + 1, safe.round_count);
+                display.set_cursor(text_x, line_height);
+                display.print(line);
+
+                // Hint flashes between SPIN and KNOB
+                display.set_cursor(text_x, 2 * line_height);
+                display.print((now_ms / SAFE_HINT_FLASH_MS) % 2u == 0u ? "SPIN" : "KNOB");
+            }
+
+            const uint32_t elapsed_ms = now_ms - safe.start_ms;
+            display.set_cursor(text_x, 3 * line_height);
+            if (safe.time_limit_ms) {
+                display.print("LEFT");
+                format_minutes_seconds(line, sizeof(line),
+                                       elapsed_ms < safe.time_limit_ms ? safe.time_limit_ms - elapsed_ms + 999u : 0);
+            } else {
+                display.print("TIME");
+                format_minutes_seconds(line, sizeof(line), elapsed_ms);
+            }
+            display.set_cursor(text_x, 4 * line_height);
+            display.print(line);
+
+            if (!penalty && safe.message && now_ms < safe.message_until_ms) {
+                display.set_cursor(text_x, 5 * line_height);
+                display.print(safe.message);
+            }
+
+            display.set_cursor(text_x, 6 * line_height);
+            display.print("0:TRY");
+            display.set_cursor(text_x, 7 * line_height);
+            display.print("E:QUIT");
+            break;
+        }
+
+        case SafePhase::CRACKED:
+        {
+            const uint32_t taken_ms = safe.end_ms - safe.start_ms;
+            display.print("SAFE CRACKED!\n\r\n\r");
+            display.print_num("ROUNDS: %d\n\r\n\r", (int32_t) safe.round_count);
+            display.print("TIME TAKEN:\n\r");
+            snprintf(line, sizeof(line), "%lu.%03lus",
+                     (unsigned long) (taken_ms / 1000u),
+                     (unsigned long) (taken_ms % 1000u));
+            display.print(line);
+            draw_controls_text("ENTER: MENU");
+            break;
+        }
+
+        case SafePhase::TIMED_OUT:
+            display.print("TIME'S UP!\n\r\n\r");
+            display.print("SAFE LOCKED\n\r\n\r");
+            snprintf(line, sizeof(line), "ROUNDS: %d/%d", safe.round, safe.round_count);
+            display.print(line);
+            draw_controls_text("ENTER: MENU");
+            break;
+    }
+}
+
+// LED rope as a second proximity meter: flashes with the beeps, yellow (far) to blue (on target).
+// Flashes green when cracked, red when time runs out.
+static void render_safe_leds(uint32_t now_ms)
+{
+    uint32_t color = 0;
+    uint32_t lit_count = 0;
+
+    switch (safe.phase) {
+        case SafePhase::PICKING:
+            // Whole rope flashes with the screen line; yellow when far, blue within the tolerance
+            if (safe_light_on(now_ms)) {
+                float hue_mix = 1.0f - (float) safe_feedback_distance() / SAFE_HUE_RANGE;
+                hue_mix = std::clamp(hue_mix, 0.0f, 1.0f);
+                const float hue_deg = SAFE_HUE_FAR_DEG + (SAFE_HUE_NEAR_DEG - SAFE_HUE_FAR_DEG) * hue_mix;
+                color = hsv_to_grb((uint16_t) (hue_deg * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
+                lit_count = NUM_LEDS;
+            }
+            break;
+        case SafePhase::CRACKED:
+        case SafePhase::TIMED_OUT:
+            if ((now_ms / ROUND_START_GO_FLASH_MS) % 2u == 0u) {
+                const float hue_deg = safe.phase == SafePhase::CRACKED ? 120.0f : 0.0f;
+                color = hsv_to_grb((uint16_t) (hue_deg * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
+                lit_count = NUM_LEDS;
+            }
+            break;
+        case SafePhase::IDLE:
+            break;
+    }
+
+    for (uint32_t pixel_index = 0; pixel_index < NUM_LEDS; pixel_index++) {
+        put_pixel(pixel_index < lit_count ? color : 0u);
+    }
+}
+
+static void update_safe_sound(uint32_t now_ms, bool in_menu)
+{
+    // VISUAL feedback keeps the proximity pattern running (it times the flashing line) but silent
+    safe_proximity_muted = configured_safe_feedback == SAFE_FEEDBACK_VISUAL;
+
+    safe_sound_style = !in_menu;
+
+    if (in_menu) {
+        safe.pending_sound = BeepPattern::NONE;
+        stop_buzzer();
+        return;
+    }
+
+    if (safe.pending_sound != BeepPattern::NONE) {
+        play_beep_pattern_once(safe.pending_sound, now_ms);
+        safe.pending_sound = BeepPattern::NONE;
+        return;
+    }
+
+    // Let one-shot sounds finish
+    if (buzzer.pattern == BeepPattern::DEFUSED || buzzer.pattern == BeepPattern::SAFE_WRONG ||
+        buzzer.pattern == BeepPattern::GAME_OVER) {
+        return;
+    }
+
+    switch (safe.phase) {
+        case SafePhase::PICKING:
+            if (safe_distance() <= SAFE_DETECT_RANGE) {
+                start_beep_pattern(BeepPattern::SAFE_PROXIMITY, now_ms);
+            } else {
+                stop_buzzer();
+            }
+            break;
+        case SafePhase::CRACKED:
+        case SafePhase::TIMED_OUT:
+            if (!safe.end_sound_played) {
+                play_beep_pattern_once(safe.phase == SafePhase::CRACKED ? BeepPattern::DEFUSED : BeepPattern::GAME_OVER,
+                                       now_ms);
+                safe.end_sound_played = true;
+            } else {
+                stop_buzzer();
+            }
+            break;
+        case SafePhase::IDLE:
+            stop_buzzer();
+            break;
+    }
+}
+
+
+// Indicator LED extras on top of the beeps: numpad key flash, and slow blinking during the
+// last INDICATOR_TIME_WARNING_MS of a safe pick time limit
+static uint32_t indicator_key_flash_until_ms = 0;
+
+static void update_indicator_extra(uint32_t now_ms, bool in_menu)
+{
+    bool on = now_ms < indicator_key_flash_until_ms;
+
+    if (in_menu && green_led_test_active) {
+        on = green_led_test_on(now_ms);
+    }
+
+    if (!in_menu && active_mode == GameMode::SAFE && safe.phase == SafePhase::PICKING) {
+        const uint32_t elapsed_ms = now_ms - safe.start_ms;
+        const bool time_warning = safe.time_limit_ms != 0 &&
+                                  safe.time_limit_ms - std::min(elapsed_ms, safe.time_limit_ms) <= INDICATOR_TIME_WARNING_MS;
+        if (time_warning && (now_ms / INDICATOR_SLOW_BLINK_MS) % 2u == 0u) {
+            on = true;
+        }
+    }
+    indicator_extra_on = on;
+}
+
 int main() {
     stdio_init_all();
 
@@ -2224,6 +2780,12 @@ int main() {
     gpio_pull_up(ENTER_BUTTON_PIN);
     
     buzzer_init();
+
+    gpio_init(INDICATOR_LED_PIN);
+    gpio_set_dir(INDICATOR_LED_PIN, GPIO_OUT);
+    gpio_put(INDICATOR_LED_PIN, 1); // Power-on blink: firmware is running
+    sleep_ms(INDICATOR_BOOT_BLINK_MS);
+    gpio_put(INDICATOR_LED_PIN, 0);
 
     numpad_init();
 
@@ -2296,9 +2858,13 @@ int main() {
         When 1 team is accumulating points, their time gained is map from the center of the led bar to their team's end. They moving led pattern also is playing towards their end goal when they are capping.
         At end of round, the winning team colours will flash.
         */
+        indicator_follows_beeper = !menu_active;
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+        update_indicator_extra(now_ms, menu_active);
         if (active_mode == GameMode::BOMB) {
             update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
+        } else if (active_mode == GameMode::SAFE) {
+            update_buzzer(now_ms, safe_feedback_distance(), SAFE_DETECT_RANGE);
         } else {
             update_buzzer(now_ms, game.overtime_end_time_ms - now_ms, OVERTIME_MS);
         }
@@ -2346,6 +2912,9 @@ int main() {
         }
 
         numpad_scan();
+        if (numpad_pressed) {
+            indicator_key_flash_until_ms = now_ms + INDICATOR_KEY_FLASH_MS;
+        }
 
         const bool bomb_armed = active_mode == GameMode::BOMB && bomb.phase == BombPhase::ARMED;
 
@@ -2353,7 +2922,9 @@ int main() {
         // (numpad test screen, typing the bomb code)
         const bool bomb_code_entry = active_mode == GameMode::BOMB &&
             (bomb.phase == BombPhase::ARMING || bomb.phase == BombPhase::ARMED);
-        const bool numpad_digits_in_use = (menu_active && numpad_test_active) || (!menu_active && bomb_code_entry);
+        const bool safe_game = active_mode == GameMode::SAFE && safe.phase != SafePhase::IDLE; // 0 tries a number; only Enter leaves
+        const bool numpad_digits_in_use = (menu_active && numpad_test_active) ||
+                                          (!menu_active && (bomb_code_entry || safe_game));
         const uint16_t zero_bit = numpad_key_bit('0');
         if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
             btn_pressed[BUTTON_ENTER] = 1;
@@ -2390,21 +2961,35 @@ int main() {
         if (round_start_requested) {
             round_start_requested = false;
             bomb = BombGame{};
+            safe = SafeGame{};
             start_new_koth_round(now_ms);
         }
         if (bomb_start_requested) {
             bomb_start_requested = false;
             game = KothGame{}; // Stop any KOTH game; its LEDs go dark while the bomb runs
+            safe = SafeGame{};
             start_bomb_game();
+        }
+        if (safe_start_requested) {
+            safe_start_requested = false;
+            game = KothGame{};
+            bomb = BombGame{};
+            start_safe_game(now_ms);
         }
 
         update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
 
         // Numpad keys go to the bomb only while its screen is showing
-        update_bomb(now_ms, menu_active ? 0 : numpad_get_key());
+        const char numpad_key = menu_active ? 0 : numpad_get_key();
+        update_bomb(now_ms, numpad_key);
+        if (!menu_active && active_mode == GameMode::SAFE) {
+            update_safe(now_ms, numpad_key);
+        }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {
                 draw_bomb(now_ms);
+            } else if (active_mode == GameMode::SAFE) {
+                draw_safe(now_ms);
             } else {
                 draw_koth_debug(now_ms);
             }
@@ -2454,6 +3039,8 @@ int main() {
         const int phase_index = (int) phase;
         if (menu_active && led_test_active) {
             render_led_test();
+        } else if (!menu_active && active_mode == GameMode::SAFE) {
+            render_safe_leds(now_ms);
         } else {
             render_rope(blue_team_color,
                         red_team_color,
@@ -2495,6 +3082,8 @@ int main() {
             // Let the test beep finish
         } else if (active_mode == GameMode::BOMB) {
             update_bomb_sound(now_ms);
+        } else if (active_mode == GameMode::SAFE) {
+            update_safe_sound(now_ms, menu_active);
         } else if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
         } else if((red_capping && (!game.red_leading && overtime_active))){
