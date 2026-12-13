@@ -106,6 +106,15 @@ extern "C" {
 #define BEEPER_TONE_LOW_HZ 250
 #define BEEPER_TONE_MEDIUM_HZ 500
 #define TEST_BEEP_MS 200
+// Sound level 1-100 picks both tone and volume, since quiet sounds only work on the MED tone:
+//   levels 1-50   -> MED tone,  volume SOUND_LEVEL_MED_MIN..SOUND_LEVEL_MED_MAX
+//   levels 51-100 -> HIGH tone, volume SOUND_LEVEL_HIGH_MIN..SOUND_LEVEL_HIGH_MAX
+// Used by TTT bomb beeps, and by everything else when TONE is set to AUTO (VOLUME is then the level).
+#define SOUND_LEVEL_SPLIT 50
+#define SOUND_LEVEL_MED_MIN 1
+#define SOUND_LEVEL_MED_MAX 20
+#define SOUND_LEVEL_HIGH_MIN 20
+#define SOUND_LEVEL_HIGH_MAX 100
 
 // LED test (System menu)
 #define LED_TEST_HUE_STEP_DEG 5
@@ -140,8 +149,8 @@ extern "C" {
 #define TTT_BOMB_TIME_STEP_SECONDS 5
 #define TTT_ARM_LENGTH_MAX 16 // One line, leaving room for the bomb time lines
 #define TTT_GRACE_MAX_MS 10000 // No beeping after planting: 0 s at the shortest bomb time up to this at the longest
-#define TTT_VOLUME_MAX_PERCENT 50 // At the shortest bomb time
-#define TTT_VOLUME_MIN_PERCENT 20 // At the longest bomb time
+#define TTT_SOUND_LEVEL_MAX 60 // Sound level (see SOUND_LEVEL_*) of the armed beeps at the shortest bomb time
+#define TTT_SOUND_LEVEL_MIN 1  // ...and at the longest bomb time
 #define TTT_DEFUSE_LENGTH_MIN BOMB_CODE_LENGTH_MIN // Defuse code length at the shortest bomb time (CODE LEN is used at the longest)
 #define TTT_BEEP_PERIOD_DIVISOR 30 // Beep period = seconds left / 30 (from the TTT C4)
 // Safe picking
@@ -530,9 +539,10 @@ enum BeepTone
     TONE_LOW,
     TONE_MEDIUM,
     TONE_HIGH,
+    TONE_AUTO, // Setting only: VOLUME is a sound level that picks MED or HIGH (see SOUND_LEVEL_*)
     TONE_COUNT
 };
-static const char* const beep_tone_names[TONE_COUNT] = {"LOW", "MED", "HIGH"};
+static const char* const beep_tone_names[TONE_COUNT] = {"LOW", "MED", "HIGH", "AUTO"};
 uint32_t configured_beeper_tone = TONE_HIGH; // Tone for sounds without a fixed tone (Red/Blue capping have their own)
 
 // LED test screen (System menu)
@@ -706,6 +716,7 @@ static const MenuValue* menu_value(MenuItemID id)
         case SAFE_TIME_LIMIT:  return &safe_time_limit;
         case SAFE_TOLERANCE:   return &safe_tolerance;
         case BEEPER_VOLUME:    return &beeper_volume;
+        case BEEPER_TEST:      return &beeper_volume; // Pot sets VOLUME while hovering TEST BEEP
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
         default:               return nullptr;
@@ -891,7 +902,8 @@ void draw_menu()
         display.print(item.display_name);
 
         const MenuValue* setting = menu_value(item.item_id);
-        if (item.item_type == EDIT_VALUE && setting) {
+        // ACTION items with a value (TEST BEEP shows VOLUME) also take the pot
+        if ((item.item_type == EDIT_VALUE || item.item_type == ACTION) && setting) {
             // The hovered value blinks to show the pot controls it
             if (menu_index != current_menu_index || blink_on) {
                 display.print(" ");
@@ -1155,7 +1167,7 @@ void handle_menu()
     // Moving onto a new item resets the pot engage check so a resting pot doesn't overwrite it.
     const MenuItem& hovered = selected_menu_item();
     const MenuValue* setting = menu_value(hovered.item_id);
-    if (hovered.item_type == EDIT_VALUE && setting) {
+    if ((hovered.item_type == EDIT_VALUE || hovered.item_type == ACTION) && setting) {
         if (&hovered != hover_item) {
             hover_item = &hovered;
             start_pot_edit();
@@ -1204,7 +1216,7 @@ static bool indicator_extra_on = false;       // Set each loop: key flash / pena
 static bool safe_sound_style = false;     // Safe pick in play: every sound uses the LOW tone at SAFE_BEEP_VOLUME_PERCENT
 static uint32_t safe_pulse_start_ms = 0;   // When the last proximity beep started (times the flashing line)
 static bool safe_proximity_muted = false; // Safe VISUAL feedback: the proximity pattern runs silently to time the flashes
-static uint32_t buzzer_volume_override_percent = 0; // Non-zero replaces the VOLUME setting (TTT bomb beeps)
+static uint32_t buzzer_level_override = 0; // Non-zero: sound level (1-100) that replaces TONE and VOLUME (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
 static void buzzer_set_pwm_freq(uint32_t freq_hz) {
@@ -1238,23 +1250,54 @@ static void buzzer_init() {
 // once per loop, so settings changes take effect immediately.
 // Red capping uses the medium tone and Blue capping the high tone so teams can tell them apart.
 // Everything else uses the TONE setting.
-static BeepTone current_beep_tone() {
-    if (safe_sound_style) {
-        return TONE_LOW;
+// Maps a sound level (1-100) onto a tone and volume: MED for the quiet half, HIGH for the loud half
+static void sound_level_to_tone_volume(uint32_t sound_level, BeepTone* tone, uint32_t* volume_percent)
+{
+    sound_level = std::clamp<uint32_t>(sound_level, 1u, 100u);
+    if (sound_level <= SOUND_LEVEL_SPLIT) {
+        *tone = TONE_MEDIUM;
+        *volume_percent = SOUND_LEVEL_MED_MIN
+            + (sound_level - 1u) * (SOUND_LEVEL_MED_MAX - SOUND_LEVEL_MED_MIN) / (SOUND_LEVEL_SPLIT - 1u);
+    } else {
+        *tone = TONE_HIGH;
+        *volume_percent = SOUND_LEVEL_HIGH_MIN
+            + (sound_level - SOUND_LEVEL_SPLIT) * (SOUND_LEVEL_HIGH_MAX - SOUND_LEVEL_HIGH_MIN) / (100u - SOUND_LEVEL_SPLIT);
     }
+}
+
+// Tone and volume for the current sound
+static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
+    if (safe_sound_style) {
+        *tone = TONE_LOW;
+        *volume_percent = SAFE_BEEP_VOLUME_PERCENT;
+        return;
+    }
+    if (buzzer_level_override) {
+        sound_level_to_tone_volume(buzzer_level_override, tone, volume_percent);
+        return;
+    }
+    *volume_percent = configured_beeper_volume_percent;
     switch (buzzer.pattern) {
-        case BeepPattern::TRIPLE_ONE_HZ: return TONE_MEDIUM; // Red capping
-        case BeepPattern::DOUBLE_ONE_HZ: return TONE_HIGH;   // Blue capping
+        case BeepPattern::TRIPLE_ONE_HZ: *tone = TONE_MEDIUM; break; // Red capping
+        case BeepPattern::DOUBLE_ONE_HZ: *tone = TONE_HIGH;   break; // Blue capping
         case BeepPattern::SAFE_PROXIMITY:
-        case BeepPattern::SAFE_WRONG:    return TONE_LOW;    // Quieter, so it can run constantly
-        default:                         return (BeepTone) configured_beeper_tone;
+        case BeepPattern::SAFE_WRONG:    *tone = TONE_LOW;    break; // Quieter, so it can run constantly
+        default:
+            if (configured_beeper_tone == TONE_AUTO) {
+                sound_level_to_tone_volume(configured_beeper_volume_percent, tone, volume_percent);
+            } else {
+                *tone = (BeepTone) configured_beeper_tone;
+            }
+            break;
     }
 }
 
 static void buzzer_output(bool on) {
     // Follows the beep pattern even when the sound is muted (SOUND off or safe VISUAL feedback)
     gpio_put(INDICATOR_LED_PIN, (indicator_follows_beeper && on) || indicator_extra_on);
-    const BeepTone tone = current_beep_tone();
+    BeepTone tone;
+    uint32_t volume_percent;
+    current_tone_volume(&tone, &volume_percent);
     const bool tone_on = tone != TONE_HIGH;
     buzzer_set_pwm_freq(tone == TONE_LOW ? BEEPER_TONE_LOW_HZ
                       : tone == TONE_MEDIUM ? BEEPER_TONE_MEDIUM_HZ
@@ -1264,11 +1307,6 @@ static void buzzer_output(bool on) {
     const bool muted = safe_proximity_muted && buzzer.pattern == BeepPattern::SAFE_PROXIMITY;
     if (on && configured_beeper_enabled && !muted) {
         const uint32_t full = (uint32_t) buzzer_pwm_wrap + 1u;
-        uint32_t volume_percent = buzzer_volume_override_percent ? buzzer_volume_override_percent
-                                                                 : configured_beeper_volume_percent;
-        if (safe_sound_style) {
-            volume_percent = SAFE_BEEP_VOLUME_PERCENT;
-        }
         level = tone_on
             ? full * volume_percent / 200u  // up to 50% duty square wave
             : full * volume_percent / 100u;
@@ -2090,10 +2128,10 @@ static uint32_t ttt_time_scale(uint32_t at_min, uint32_t at_max)
                                           / (TTT_BOMB_TIME_MAX_SECONDS - TTT_BOMB_TIME_MIN_SECONDS));
 }
 
-// TTT beep volume: loudest at the shortest bomb time, quietest at the longest
-static uint32_t ttt_volume_percent()
+// TTT armed beep sound level: loudest at the shortest bomb time, quietest at the longest
+static uint32_t ttt_sound_level()
 {
-    return ttt_time_scale(TTT_VOLUME_MAX_PERCENT, TTT_VOLUME_MIN_PERCENT);
+    return ttt_time_scale(TTT_SOUND_LEVEL_MAX, TTT_SOUND_LEVEL_MIN);
 }
 
 // TTT silent time after planting: longer bomb time = longer grace period
@@ -2272,7 +2310,7 @@ static void draw_bomb(uint32_t now_ms)
 static void update_bomb_sound(uint32_t now_ms)
 {
     // Only the TTT armed beeps use their own volume
-    buzzer_volume_override_percent = (bomb.ttt && bomb.phase == BombPhase::ARMED) ? ttt_volume_percent() : 0;
+    buzzer_level_override = (bomb.ttt && bomb.phase == BombPhase::ARMED) ? ttt_sound_level() : 0;
 
     switch (bomb.phase) {
         case BombPhase::IDLE:
