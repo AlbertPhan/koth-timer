@@ -541,7 +541,7 @@ enum BeepTone
     TONE_COUNT
 };
 static const char* const beep_tone_names[TONE_COUNT] = {"LOW", "MED", "HIGH", "AUTO"};
-uint32_t configured_beeper_tone = TONE_HIGH; // Tone for sounds without a fixed tone (Red/Blue capping have their own)
+uint32_t configured_beeper_tone = TONE_AUTO; // AUTO: quiet VOLUMEs switch to the MED tone so beeps stay audible
 
 // LED test screen (System menu)
 enum LedTestMode
@@ -1306,13 +1306,24 @@ static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
         return;
     }
     *volume_percent = configured_beeper_volume_percent;
+    const bool auto_tone = configured_beeper_tone == TONE_AUTO;
     switch (buzzer.pattern) {
-        case BeepPattern::TRIPLE_ONE_HZ: *tone = TONE_MEDIUM; break; // Red capping
-        case BeepPattern::DOUBLE_ONE_HZ: *tone = TONE_HIGH;   break; // Blue capping
+        case BeepPattern::TRIPLE_ONE_HZ: // Red capping: always MED; with AUTO, quiet VOLUMEs use the MED part of the scale
+            *tone = TONE_MEDIUM;
+            if (auto_tone && configured_beeper_volume_percent <= SOUND_LEVEL_SPLIT) {
+                sound_level_to_tone_volume(configured_beeper_volume_percent, tone, volume_percent);
+            }
+            break;
+        case BeepPattern::DOUBLE_ONE_HZ: // Blue capping: HIGH, or with AUTO the full scale (MED when quiet)
+            *tone = TONE_HIGH;
+            if (auto_tone) {
+                sound_level_to_tone_volume(configured_beeper_volume_percent, tone, volume_percent);
+            }
+            break;
         case BeepPattern::SAFE_PROXIMITY:
         case BeepPattern::SAFE_WRONG:    *tone = TONE_LOW;    break; // Quieter, so it can run constantly
         default:
-            if (configured_beeper_tone == TONE_AUTO) {
+            if (auto_tone) {
                 sound_level_to_tone_volume(configured_beeper_volume_percent, tone, volume_percent);
             } else {
                 *tone = (BeepTone) configured_beeper_tone;
