@@ -2689,6 +2689,12 @@ static void draw_safe(uint32_t now_ms)
                          (unsigned long) (tenths_left / 10u), (unsigned long) (tenths_left % 10u));
                 display.set_cursor(text_x, line_height);
                 display.print(line);
+            } else if (safe.message && now_ms < safe.message_until_ms) {
+                // Flashing message (CLICK!) and the next round replace the round and hint
+                if ((now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
+                    display.set_cursor(text_x, 0);
+                    display.print(safe.message);
+                }
             } else {
                 display.set_cursor(text_x, 0);
                 display.print("ROUND");
@@ -2717,11 +2723,6 @@ static void draw_safe(uint32_t now_ms)
             }
             display.set_cursor(text_x, 4 * line_height);
             display.print(line);
-
-            if (!penalty && safe.message && now_ms < safe.message_until_ms) {
-                display.set_cursor(text_x, 5 * line_height);
-                display.print(safe.message);
-            }
 
             display.set_cursor(text_x, 6 * line_height);
             display.print("0:TRY");
