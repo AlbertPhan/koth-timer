@@ -147,7 +147,7 @@ extern "C" {
 #define TTT_BOMB_TIME_MIN_SECONDS 45
 #define TTT_BOMB_TIME_MAX_SECONDS 300
 #define TTT_BOMB_TIME_STEP_SECONDS 5
-#define TTT_ARM_LENGTH_MAX 16 // One line, leaving room for the bomb time lines
+#define TTT_ARM_LENGTH_MAX 7 // Fits after "ARM CODE:" on one line, leaving room for the TTT setting lines
 #define TTT_GRACE_MAX_MS 10000 // No beeping after planting: 0 s at the shortest bomb time up to this at the longest
 #define TTT_SOUND_LEVEL_MAX 60 // Sound level (see SOUND_LEVEL_*) of the armed beeps at the shortest bomb time
 #define TTT_SOUND_LEVEL_MIN 1  // ...and at the longest bomb time
@@ -2252,7 +2252,12 @@ static void draw_bomb(uint32_t now_ms)
         {
             const bool arming = bomb.phase == BombPhase::ARMING;
             uint32_t seconds_left = (bomb_remaining_ms(now_ms) + 999u) / 1000u;
-            if (arming) {
+            if (arming && bomb.ttt) {
+                // Label and code share the top line to make room for the TTT setting lines
+                display.print("ARM CODE:");
+                display.print(bomb.code);
+                display.print("\n\r");
+            } else if (arming) {
                 display.print("ARM CODE:\n\r");
             } else {
                 if (configured_bomb_show_time) {
@@ -2262,7 +2267,9 @@ static void draw_bomb(uint32_t now_ms)
                 }
                 display.print("CODE:\n\r");
             }
-            print_wrapped(bomb.code);
+            if (!(arming && bomb.ttt)) {
+                print_wrapped(bomb.code);
+            }
             if (bomb.wrong_code_until_ms != 0) {
                 display.print("WRONG CODE!\n\r");
             } else {
@@ -2271,9 +2278,10 @@ static void draw_bomb(uint32_t now_ms)
             print_wrapped(bomb.input);
             if (arming && bomb.ttt) {
                 // Fixed line below the 1-line input, so it doesn't jump while the input is empty
-                display.set_cursor(0, 4 * display.get_font_height());
+                display.set_cursor(0, 3 * display.get_font_height());
                 display.print_num("BOMB TIME %ds\n\r", bomb.bomb_time_ms / 1000u);
                 display.print_num("DEFUSE LEN %d\n\r", ttt_defuse_length());
+                display.print_num("VOLUME %d\n\r", ttt_sound_level()); // Sound level 1-100 of the armed beeps
                 display.print("KNOB SETS TIME\n\r");
             }
             // Before arming, Enter can still back out to the menu
