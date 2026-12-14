@@ -70,7 +70,7 @@ Gamemodes:
     For the dial, have a circle and rotate the needle.
     This is using the pot for playing, so we must think about the restricted movement of only 270deg
 
-[] Talk and Defuse. (Think of the video game Keep talking and Nobody Explodes).
+[x] Talk and Defuse. (Think of the video game Keep talking and Nobody Explodes).
     A game mode where 1 player is defusing the bomb and other people (experts) have the manual which explains how to defuse it. The defuser cannot look at the manual and the experts cannot look at the bomb. Communication between the experts and the defuser is critical.
     The modules will be solved one at a time. The bomb indictors will be randomized for each bomb game.
 
