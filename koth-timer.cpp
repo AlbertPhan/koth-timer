@@ -3138,7 +3138,10 @@ int main() {
 
         // Button Handling
         
-        if (btn_pressed[BUTTON_BOOT]) {
+        // Hidden: holding 1, 3, * and # together also enters the bootloader
+        const uint16_t bootloader_combo = numpad_key_bit('1') | numpad_key_bit('3') |
+                                          numpad_key_bit('*') | numpad_key_bit('#');
+        if (btn_pressed[BUTTON_BOOT] || (numpad_held & bootloader_combo) == bootloader_combo) {
             enter_bootloader();
         }
 
