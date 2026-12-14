@@ -170,6 +170,7 @@ extern "C" {
 #define EAR_SAFE_SOUND_LEVEL_MAX 20 // Cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
 // Talk & Defuse
 #define TALK_MODULES_MAX 10
+#define TALK_MODULE_TYPES 4          // Module types (TalkModuleType); MODULES offers each one on its own
 #define TALK_TIME_MIN_SECONDS 30     // 3 STRIKES bomb time
 #define TALK_TIME_MAX_SECONDS 600
 #define TALK_TIME_STEP_SECONDS 10
@@ -580,7 +581,13 @@ enum TalkMode
 static const char* const talk_mode_names[TALK_MODE_COUNT] = {"TRIAL", "3 STRIKES"};
 uint32_t configured_talk_mode = TALK_MODE_TRIAL;
 uint32_t configured_talk_time_seconds = DEFAULT_TALK_TIME; // 3 STRIKES only
-uint32_t configured_talk_modules = 0; // 0 = EACH (one of every module type), else that many random modules
+// MODULES setting: 0 = EACH (one of every type), 1..TALK_MODULE_TYPES = one module of that type (for
+// testing), then 1..TALK_MODULES_MAX random modules
+uint32_t configured_talk_modules = 0;
+static const char* const talk_modules_labels[1 + TALK_MODULE_TYPES + TALK_MODULES_MAX] = {
+    "EACH", "WIRES", "BUTTON", "CODE", "DIAL", // Type names in TalkModuleType order
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+};
 
 enum BeepTone
 {
@@ -753,7 +760,7 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue beeper_tone = {&configured_beeper_tone, 0, TONE_COUNT - 1, 1, "", beep_tone_names};
     static const MenuValue talk_mode = {&configured_talk_mode, 0, TALK_MODE_COUNT - 1, 1, "", talk_mode_names};
     static const MenuValue talk_time = {&configured_talk_time_seconds, TALK_TIME_MIN_SECONDS, TALK_TIME_MAX_SECONDS, TALK_TIME_STEP_SECONDS, "s"};
-    static const MenuValue talk_modules = {&configured_talk_modules, 0, TALK_MODULES_MAX, 1, "", nullptr, "EACH"};
+    static const MenuValue talk_modules = {&configured_talk_modules, 0, TALK_MODULE_TYPES + TALK_MODULES_MAX, 1, "", talk_modules_labels};
 
     switch (id) {
         case KOTH_ROUND_TIME:  return &koth_round_time;
@@ -3018,6 +3025,7 @@ enum class TalkModuleType
     WIRES,
     BUTTON,
     CODE,
+    DIAL,
     COUNT
 };
 
@@ -3093,12 +3101,36 @@ struct CodeModule
     uint32_t wrong_until_ms = 0;    // Set by code_update when a wrong code is first seen
 };
 
+// Dial module: a pattern of 8 dots (2 rows of 4) gives a dial position 1-8, adjusted by the
+// indicators. The defuser turns the knob to it and submits with 0 or Enter.
+#define DIAL_POSITIONS 8
+// Dot patterns, one per position (index 0 = position 1). High nibble = top row, low nibble = bottom
+// row, leftmost dot = highest bit. Keep in step with MANUAL.md.
+static const uint8_t dial_patterns[DIAL_POSITIONS] = {
+    0xA5, // 1: top 1010, bottom 0101
+    0xC3, // 2: top 1100, bottom 0011
+    0xF0, // 3: top 1111, bottom 0000
+    0x96, // 4: top 1001, bottom 0110
+    0x6F, // 5: top 0110, bottom 1111
+    0xE4, // 6: top 1110, bottom 0100
+    0x3A, // 7: top 0011, bottom 1010
+    0x8D, // 8: top 1000, bottom 1101
+};
+
+struct DialModule
+{
+    uint8_t pattern = 0;        // Index into dial_patterns (its base position is pattern + 1)
+    uint8_t answer = 1;         // Position to submit, 1-8
+    uint8_t position = 0;       // Knob position 1-8 (0 until first read)
+};
+
 struct TalkModule
 {
     TalkModuleType type = TalkModuleType::WIRES;
     WiresModule wires;
     ButtonModule button;
     CodeModule code;
+    DialModule dial;
 };
 
 struct TalkGame
@@ -3395,6 +3427,26 @@ static void generate_code(CodeModule& m, bool green_lit, uint8_t bar_count)
     }
 }
 
+// The manual's dial rules: pattern -> position, then adjust in order. Keep in step with MANUAL.md.
+static uint8_t dial_solve(uint8_t pattern, bool lamp_lit, uint8_t bar_count)
+{
+    uint8_t position = pattern + 1;
+    if (lamp_lit) {
+        position = position % DIAL_POSITIONS + 1;                       // One position clockwise (8 -> 1)
+    }
+    if (bar_count > TALK_BAR_HIGH) {
+        position = (position + DIAL_POSITIONS / 2 - 1) % DIAL_POSITIONS + 1; // Opposite position (+4)
+    }
+    return position;
+}
+
+static void generate_dial(DialModule& m, bool lamp_lit, uint8_t bar_count)
+{
+    m = DialModule{};
+    m.pattern = (uint8_t) (rand() % DIAL_POSITIONS);
+    m.answer = dial_solve(m.pattern, lamp_lit, bar_count);
+}
+
 static void talk_generate_module(TalkModule& module, TalkModuleType type)
 {
     module = TalkModule{};
@@ -3408,6 +3460,9 @@ static void talk_generate_module(TalkModule& module, TalkModuleType type)
             break;
         case TalkModuleType::CODE:
             generate_code(module.code, talk.indicator_lit, talk.bar_count);
+            break;
+        case TalkModuleType::DIAL:
+            generate_dial(module.dial, talk.indicator_lit, talk.bar_count);
             break;
         case TalkModuleType::COUNT:
             break;
@@ -3492,8 +3547,42 @@ static void talk_log_module(uint32_t now_ms)
             printf("[TALK]   -> TYPE %s\n", m.answer);
             break;
         }
+        case TalkModuleType::DIAL:
+        {
+            const DialModule& m = module.dial;
+            const uint8_t bits = dial_patterns[m.pattern];
+            char rows[2][5];
+            for (uint8_t i = 0; i < 4; i++) {
+                rows[0][i] = (bits & (0x80 >> i)) ? 'O' : '.';
+                rows[1][i] = (bits & (0x08 >> i)) ? 'O' : '.';
+            }
+            rows[0][4] = rows[1][4] = '\0';
+            talk_log(now_ms, "Module %d/%d DIAL pattern top %s bottom %s -> position %d",
+                     talk.current + 1, talk.module_count, rows[0], rows[1], m.pattern + 1);
+            printf("[TALK]   LAMP %s%s, bar %d (%s 8)%s\n", talk.indicator_lit ? "lit" : "unlit",
+                   talk.indicator_lit ? " (+1)" : "", talk.bar_count, talk.bar_count > TALK_BAR_HIGH ? ">" : "<=",
+                   talk.bar_count > TALK_BAR_HIGH ? " (opposite)" : "");
+            printf("[TALK]   -> TURN TO %d (knob starts at %d)\n", m.answer, m.position);
+            break;
+        }
         case TalkModuleType::COUNT:
             break;
+    }
+}
+
+// Called as a module becomes the active one, before it is logged
+static void talk_begin_module(TalkModule& module)
+{
+    if (module.type == TalkModuleType::DIAL) {
+        // Read where the knob is now, and make sure the answer is somewhere else, so the knob always
+        // has to be turned (an untouched knob can't solve it by accident)
+        DialModule& m = module.dial;
+        start_pot_edit(); // Seed the filter so a stale reading doesn't look like a turn
+        m.position = (uint8_t) (pot_band(safe_pot_raw(), DIAL_POSITIONS) + 1);
+        for (uint8_t tries = 0; m.answer == m.position && tries < 50; tries++) {
+            m.pattern = (uint8_t) (rand() % DIAL_POSITIONS);
+            m.answer = dial_solve(m.pattern, talk.indicator_lit, talk.bar_count);
+        }
     }
 }
 
@@ -3506,10 +3595,15 @@ static void start_talk_game(uint32_t now_ms)
     talk.indicator_lit = (rand() % 2) != 0;
     talk.bar_count = (uint8_t) (1 + rand() % TALK_BAR_LEDS);
 
-    // EACH: one of every module type, in random order. Otherwise that many random modules.
+    // EACH: one of every module type, in random order. A type name: one module of that type.
+    // Otherwise that many random modules.
+    static_assert((int) TalkModuleType::COUNT == TALK_MODULE_TYPES, "Update TALK_MODULE_TYPES and talk_modules_labels");
     const uint8_t type_count = (uint8_t) TalkModuleType::COUNT;
     TalkModuleType order[TALK_MODULES_MAX];
-    if (configured_talk_modules == 0) {
+    if (configured_talk_modules >= 1 && configured_talk_modules <= type_count) {
+        talk.module_count = 1;
+        order[0] = (TalkModuleType) (configured_talk_modules - 1);
+    } else if (configured_talk_modules == 0) {
         talk.module_count = type_count;
         for (uint8_t i = 0; i < type_count; i++) {
             order[i] = (TalkModuleType) i;
@@ -3519,7 +3613,7 @@ static void start_talk_game(uint32_t now_ms)
             std::swap(order[i], order[j]);
         }
     } else {
-        talk.module_count = (uint8_t) configured_talk_modules;
+        talk.module_count = (uint8_t) (configured_talk_modules - type_count);
         for (uint8_t i = 0; i < talk.module_count; i++) {
             order[i] = (TalkModuleType) (rand() % type_count);
         }
@@ -3534,15 +3628,14 @@ static void start_talk_game(uint32_t now_ms)
     stop_buzzer();
 
     if (talk.mode == TALK_MODE_STRIKES) {
-        printf("[TALK] ===== START: 3 STRIKES, %lus, %d module%s%s =====\n",
-               (unsigned long) configured_talk_time_seconds, talk.module_count, talk.module_count == 1 ? "" : "s",
-               configured_talk_modules == 0 ? " (EACH)" : "");
+        printf("[TALK] ===== START: 3 STRIKES, %lus, MODULES %s =====\n",
+               (unsigned long) configured_talk_time_seconds, talk_modules_labels[configured_talk_modules]);
     } else {
-        printf("[TALK] ===== START: TRIAL, %d module%s%s =====\n",
-               talk.module_count, talk.module_count == 1 ? "" : "s", configured_talk_modules == 0 ? " (EACH)" : "");
+        printf("[TALK] ===== START: TRIAL, MODULES %s =====\n", talk_modules_labels[configured_talk_modules]);
     }
     printf("[TALK] Green LED: %s   LED bar: %d (%s)\n", talk.indicator_lit ? "ON" : "OFF",
            talk.bar_count, talk.bar_count % 2u ? "ODD" : "EVEN");
+    talk_begin_module(talk.modules[talk.current]);
     talk_log_module(now_ms);
 }
 
@@ -3642,6 +3735,16 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             }
             break;
         }
+        case TalkModuleType::DIAL:
+        {
+            const DialModule& m = module.dial;
+            if (result == TalkKeyResult::SOLVED) {
+                talk_log(now_ms, "submitted %d: CORRECT", m.position);
+            } else if (result == TalkKeyResult::MISTAKE) {
+                talk_log(now_ms, "submitted %d, needed %d: WRONG", m.position, m.answer);
+            }
+            break;
+        }
         case TalkModuleType::BUTTON: // Logged by button_update
         case TalkModuleType::COUNT:
             break;
@@ -3708,11 +3811,30 @@ static void code_update(CodeModule& m, uint32_t now_ms)
     }
 }
 
+static TalkKeyResult dial_key(DialModule& m, char key)
+{
+    if ((key != '0' && key != 'E') || m.position == 0) {
+        return TalkKeyResult::NONE;
+    }
+    return m.position == m.answer ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
+}
+
+// Reads the knob into 8 positions (with hysteresis) and logs changes
+static void dial_update(DialModule& m, uint32_t now_ms)
+{
+    const uint8_t position = (uint8_t) pot_to_value(safe_pot_raw(), m.position, 1, DIAL_POSITIONS, 1);
+    if (position != m.position) {
+        m.position = position;
+        talk_log(now_ms, "knob -> %d", position);
+    }
+}
+
 static TalkKeyResult talk_module_key(TalkModule& module, char key)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: return wires_key(module.wires, key);
         case TalkModuleType::CODE: return code_key(module.code, key);
+        case TalkModuleType::DIAL: return dial_key(module.dial, key);
         case TalkModuleType::BUTTON: break; // Uses the held state (button_update) instead
         case TalkModuleType::COUNT: break;
     }
@@ -3803,6 +3925,7 @@ static TalkKeyResult talk_module_update(TalkModule& module, uint32_t now_ms, boo
     switch (module.type) {
         case TalkModuleType::BUTTON: return button_update(module.button, now_ms, button_down);
         case TalkModuleType::CODE: code_update(module.code, now_ms); break;
+        case TalkModuleType::DIAL: dial_update(module.dial, now_ms); break;
         case TalkModuleType::WIRES: break;
         case TalkModuleType::COUNT: break;
     }
@@ -3828,7 +3951,8 @@ static void update_talk(uint32_t now_ms, char key, bool button_down)
         }
         talk.next_module_ms = 0;
         talk.current++;
-        talk_log_module(now_ms);
+        talk_begin_module(talk.modules[talk.current]);
+    talk_log_module(now_ms);
     }
 
     TalkModule& module = talk.modules[talk.current];
@@ -4002,12 +4126,53 @@ static void draw_code(const CodeModule& m, uint32_t now_ms)
     print_code_digits(m.input, 12, 39);
 }
 
+// Dot pattern (top left) and a dial numbered 1-8 with a needle that snaps to the knob position.
+// The 270 deg sweep matches the knob, with the gap at the bottom.
+static void draw_dial(const DialModule& m)
+{
+    const uint8_t bits = dial_patterns[m.pattern];
+    for (uint8_t row = 0; row < 2; row++) {
+        for (uint8_t col = 0; col < 4; col++) {
+            const int16_t x = 5 + col * 8;
+            const int16_t y = 5 + row * 9;
+            if (bits & (0x80 >> (row * 4 + col))) {
+                fill_circle(x, y, 3);
+            } else {
+                draw_circle(x, y, 3);
+            }
+        }
+    }
+
+    const int16_t center_x = 56;
+    const int16_t center_y = 38;
+    const int16_t radius = 18;
+    draw_circle(center_x, center_y, radius);
+    fill_circle(center_x, center_y, 2);
+    for (uint8_t i = 0; i < DIAL_POSITIONS; i++) {
+        const float angle = (135.0f + i * 270.0f / (DIAL_POSITIONS - 1)) * (float) M_PI / 180.0f;
+        const float c = cosf(angle);
+        const float sn = sinf(angle);
+        // Tick inside the rim, number outside it
+        display.draw_line((uint8_t) (center_x + c * (radius - 3)), (uint8_t) (center_y + sn * (radius - 3)),
+                          (uint8_t) (center_x + c * radius), (uint8_t) (center_y + sn * radius));
+        char label[2] = {(char) ('1' + i), '\0'};
+        display.set_cursor((uint8_t) (center_x + c * (radius + 6) - 2), (uint8_t) (center_y + sn * (radius + 6) - 3));
+        display.print(label);
+    }
+    if (m.position != 0) {
+        const float angle = (135.0f + (m.position - 1) * 270.0f / (DIAL_POSITIONS - 1)) * (float) M_PI / 180.0f;
+        display.draw_line((uint8_t) center_x, (uint8_t) center_y,
+                          (uint8_t) (center_x + cosf(angle) * (radius - 5)), (uint8_t) (center_y + sinf(angle) * (radius - 5)));
+    }
+}
+
 static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool show_selection)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: draw_wires(module.wires, now_ms, show_selection); break;
         case TalkModuleType::BUTTON: draw_button(module.button); break;
         case TalkModuleType::CODE: draw_code(module.code, now_ms); break;
+        case TalkModuleType::DIAL: draw_dial(module.dial); break;
         case TalkModuleType::COUNT: break;
     }
 }
@@ -4019,6 +4184,7 @@ static const char* talk_module_action(const TalkModule& module)
         case TalkModuleType::WIRES: return "0:CUT";
         case TalkModuleType::BUTTON: return "0:PRESS";
         case TalkModuleType::CODE: return "0-9: TYPE";
+        case TalkModuleType::DIAL: return "0:SUBMIT";
         case TalkModuleType::COUNT: break;
     }
     return "0:ENTER";
@@ -4093,6 +4259,11 @@ static void draw_talk(uint32_t now_ms)
             } else if (module.type == TalkModuleType::CODE) {
                 display.set_cursor(x, 8 * line_height);
                 display.print("STAR: CLR");
+            } else if (module.type == TalkModuleType::DIAL) {
+                display.set_cursor(x, 7 * line_height);
+                display.print("KNOB: TURN");
+                display.set_cursor(x, 8 * line_height);
+                display.print("E: SUBMIT");
             }
             display.set_cursor(x, 9 * line_height);
             display.print(talk_module_action(module));

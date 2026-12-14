@@ -112,3 +112,29 @@ The bomb shows a 4-digit code. Change it with the rules below, then have the def
 | 5. Odd: last digit becomes 2 | no | 8185 |
 
 Type **8185**.
+
+<div style="page-break-before: always; break-before: page;"></div>
+
+## Module: Dial
+
+The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**. The defuser turns the knob to move the needle, then presses **0** or **Enter** to submit.
+
+**Step 1.** Find the dot pattern. Its position is your starting answer.
+
+| Top row | Bottom row | Position |
+|---|---|---|
+| ● ○ ● ○ | ○ ● ○ ● | 1 |
+| ● ● ○ ○ | ○ ○ ● ● | 2 |
+| ● ● ● ● | ○ ○ ○ ○ | 3 |
+| ● ○ ○ ● | ○ ● ● ○ | 4 |
+| ○ ● ● ○ | ● ● ● ● | 5 |
+| ● ● ● ○ | ○ ● ○ ○ | 6 |
+| ○ ○ ● ● | ● ○ ● ○ | 7 |
+| ● ○ ○ ○ | ● ● ○ ● | 8 |
+
+**Step 2.** Adjust it. Do **both** steps that apply, in this order:
+
+1. LAMP **lit**: add 1 (8 becomes 1).
+2. **More than 8** LEDs lit: add 4 to get the opposite position (5 becomes 1, 6 becomes 2, 7 becomes 3, 8 becomes 4).
+
+**Example:** pattern for position 6, LAMP lit, 10 LEDs lit: 6 → 7 → **3**. Turn to 3.
