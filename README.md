@@ -28,8 +28,9 @@ Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It r
 
 - **Classic KOTH**: after a 10 s countdown, teams hold their foot switch to capture. First to reach WIN TIME wins. If ROUND TIME runs out, overtime starts: the losing team keeps it alive by capping, and each lead change shortens the overtime window. The LED rope shows each team's progress from the centre outwards.
 - **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code and a short silent start.
-- **Safe Pick**: turn the knob to find a hidden number, guided by beeps and the LED rope (faster beeps and yellow-to-blue colour as you get closer). Press `0` to try; a wrong try locks you out for 5 s. Crack the set number of ROUNDS as fast as you can.
+- **Safe Pick**: turn the knob to find a hidden number, guided by beeps and the LED rope (faster beeps and blue flashes as you get closer). Press `0` to try; a wrong try locks you out for 5 s. Crack the set number of ROUNDS as fast as you can.
 - **SAFE+BOMB**: the bomb is armed immediately. Crack the safe, then type the defuse code, all before the bomb goes off.
+- **TALK & DEFUSE**: a team game where the defuser sees the bomb and the experts read the manual (see [Talk & Defuse manual](#talk--defuse-manual)). Solve the modules (Wires, Button, Code, Dial) one at a time. TRIAL adds a time penalty per mistake; 3 STRIKES has a bomb timer and explodes on the third mistake. MODULES picks EACH (one of every type), a single type for testing, or 1-10 random modules.
 - **System**: numpad, LED rope and green LED tests, beeper settings (TEST BEEP, VOLUME, TONE, SOUND on/off), enter bootloader.
 
 Menu settings are kept in RAM and reset to their defaults at power-off.
@@ -60,6 +61,15 @@ Menu-editable settings are a `configured_*` variable plus a `MenuValue` entry in
 5. Write the game's state (a struct with a phase enum) and its `start_`, `update_`, `draw_`, LED render and sound functions, then call them from the main loop alongside the existing modes (search for `GameMode::SAFE` to find each spot).
 6. If the mode uses digit keys, add it to `numpad_digits_in_use` so `0` isn't treated as Enter.
 
+## Talk & Defuse manual
+
+The experts' rules are in [MANUAL.md](MANUAL.md), with a printable copy in [MANUAL.pdf](MANUAL.pdf) (one module per page). Print the PDF for the experts.
+
+After changing MANUAL.md, rebuild the PDF from the repo folder:
+```
+python tools/manual_pdf.py
+```
+It needs Python and Chrome or Edge (found automatically). The rules in MANUAL.md must match the firmware: each module's rule function in [koth-timer.cpp](koth-timer.cpp) (`wires_solve`, `button_solve`, `code_solve`, `dial_solve`) says to keep them in step.
 
 ## Building
 
