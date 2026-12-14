@@ -132,9 +132,13 @@ The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered
 | ○ ○ ● ● | ● ○ ● ○ | 7 |
 | ● ○ ○ ○ | ● ● ○ ● | 8 |
 
-**Step 2.** Adjust it. Do **both** steps that apply, in this order:
+**Step 2.** Adjust it. Do each step that applies, in this order:
 
 1. LAMP **lit**: add 1 (8 becomes 1).
-2. **More than 8** LEDs lit: add 4 to get the opposite position (5 becomes 1, 6 becomes 2, 7 becomes 3, 8 becomes 4).
+2. **More than 8** LEDs lit: change to the opposite position on the dial:
+
+| Position | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| **Opposite** | 5 | 6 | 7 | 8 | 1 | 2 | 3 | 4 |
 
 **Example:** pattern for position 6, LAMP lit, 10 LEDs lit: 6 → 7 → **3**. Turn to 3.
