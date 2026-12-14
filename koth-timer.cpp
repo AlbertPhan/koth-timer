@@ -163,7 +163,6 @@ extern "C" {
 #define SAFE_BEEP_VOLUME_PERCENT 2  // All safe pick sounds use the LOW tone at this volume
 #define SAFE_WRONG_PENALTY_MS 5000  // After a wrong try, no trying again for this long
 #define SAFE_WAIT_FLASH_MS 250      // "WAIT" flash interval during the penalty
-#define SAFE_LINE_FLASH_MS 80       // LED rope flash stays on this long per beep (longer than one loop, so every beep is shown)
 #define SAFE_ROUNDS_MIN 1
 #define SAFE_ROUNDS_MAX 10
 #define DEFAULT_SAFE_ROUNDS 3
@@ -196,10 +195,7 @@ extern "C" {
 #define SAFE_BEEP_PERIOD_NEAR_MS 80  // Beep period on the target
 #define SAFE_WRONG_BEEP_MS 400
 #define SAFE_LED_BRIGHTNESS 80
-#define SAFE_HUE_FAR_DEG 60         // LED hue (yellow) at SAFE_HUE_RANGE or more from the target
-#define SAFE_HUE_NEAR_DEG 240       // LED hue (blue) within the tolerance
-#define SAFE_HUE_RANGE 27           // Hue shifts over this many numbers outside the tolerance
-#define SAFE_HINT_FLASH_MS 500   // "SPIN" / "KNOB" alternate at this interval
+#define SAFE_HUE_DEG 240            // LED rope colour (blue)
 #define TTT_BEEP_ON_MS 100         // Beep length, shortened to half the period when beeps get faster than that
 
 #define ROUND_START_TIME 10 // Time for the round start countdown
@@ -1286,7 +1282,7 @@ static bool indicator_extra_on = false;       // Set each loop: key flash / pena
 static bool indicator_override = false;       // Set each loop: the indicator LED shows only indicator_override_on
 static bool indicator_override_on = false;    // (TALK & DEFUSE uses the LED as a bomb indicator)
 static bool safe_sound_style = false;     // Safe pick in play: every sound uses the LOW tone at SAFE_BEEP_VOLUME_PERCENT
-static uint32_t safe_pulse_start_ms = 0;   // When the last proximity beep started (times the flashing line)
+static bool indicator_lamp_on = false;     // What the green indicator LED is showing right now (Safe Pick mirrors it on the rope)
 // SAFE+BOMB: the COMBO pattern runs a bomb beep timer and a safe beep timer on the one buzzer.
 // The timers are independent; when both beep at once the bomb is heard, but the green LED still
 // shows the safe beep.
@@ -1408,8 +1404,9 @@ static void buzzer_output(bool on) {
     // Follows the beep pattern even when the sound is muted (SOUND off)
     // In the SAFE+BOMB safe stage it follows only the safe beep timer (even while a bomb beep is sounding)
     const bool led_beep = buzzer.pattern == BeepPattern::COMBO ? combo_safe_beep_on : on;
-    gpio_put(INDICATOR_LED_PIN, indicator_override ? indicator_override_on
-                                                   : (indicator_follows_beeper && led_beep) || indicator_extra_on);
+    indicator_lamp_on = indicator_override ? indicator_override_on
+                                           : (indicator_follows_beeper && led_beep) || indicator_extra_on;
+    gpio_put(INDICATOR_LED_PIN, indicator_lamp_on);
     BeepTone tone;
     uint32_t volume_percent;
     current_tone_volume(&tone, &volume_percent);
@@ -1663,7 +1660,6 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
             buzzer.on = !buzzer.on;
             buzzer_output(buzzer.on);
             if (buzzer.on) {
-                safe_pulse_start_ms = now_ms;
             }
             buzzer.next_change_ms = now_ms + (buzzer.on ? SAFE_BEEP_ON_MS : period_ms - SAFE_BEEP_ON_MS);
             break;
@@ -1681,7 +1677,6 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
             if (combo_safe_distance <= SAFE_DETECT_RANGE && (int32_t) (now_ms - combo.safe_next_ms) >= 0) {
                 combo.safe_on_until_ms = now_ms + SAFE_BEEP_ON_MS;
                 combo.safe_next_ms = now_ms + safe_beep_period_ms(combo_safe_distance);
-                safe_pulse_start_ms = now_ms;
             }
             const bool bomb_on = (int32_t) (now_ms - combo.bomb_on_until_ms) < 0;
             combo_safe_beep_on = (int32_t) (now_ms - combo.safe_on_until_ms) < 0;
@@ -2593,11 +2588,6 @@ static uint32_t safe_distance()
     return safe.dial > safe.target ? safe.dial - safe.target : safe.target - safe.dial;
 }
 
-static bool safe_on_target()
-{
-    return safe.phase == SafePhase::PICKING && safe_distance() <= SAFE_TOLERANCE;
-}
-
 // Distance used for feedback: 0 anywhere within the tolerance, so the fastest beeps and a full
 // LED meter start as soon as a try would succeed
 static uint32_t safe_feedback_distance()
@@ -2675,12 +2665,11 @@ static void update_safe(uint32_t now_ms, char key)
     }
 }
 
-// Visual proximity flash (LED rope): on for each beep, solid within the tolerance
-static bool safe_light_on(uint32_t now_ms)
+// Visual proximity flash (LED rope): exactly what the green indicator LED shows, so it flashes with the
+// safe beeps (fastest on the target) and never goes solid to give the number away while sweeping
+static bool safe_light_on()
 {
-    return safe_on_target() ||
-           ((buzzer.pattern == BeepPattern::SAFE_PROXIMITY || buzzer.pattern == BeepPattern::COMBO) &&
-            now_ms - safe_pulse_start_ms < SAFE_LINE_FLASH_MS);
+    return indicator_lamp_on;
 }
 
 static void draw_circle(int16_t center_x, int16_t center_y, int16_t radius)
@@ -2717,7 +2706,6 @@ static void format_minutes_seconds(char* buffer, size_t size, uint32_t ms)
 static void draw_safe(uint32_t now_ms)
 {
     char line[DISPLAY_CHARS_PER_LINE + 1];
-    const uint8_t line_height = display.get_font_height();
 
     switch (safe.phase) {
         case SafePhase::IDLE:
@@ -2749,60 +2737,61 @@ static void draw_safe(uint32_t now_ms)
                 }
             }
 
-            // Right column: 7 characters from x = 72
+            // Right column (x 72+) in the small font: status, how to play, controls
             const uint8_t text_x = 72;
-            if (penalty) {
-                // Flashing WAIT and the penalty seconds left (tenths) replace the round and hint
-                if ((now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
-                    display.set_cursor(text_x, 0);
-                    display.print("WAIT");
-                }
-                const uint32_t tenths_left = (safe.penalty_until_ms - now_ms + 99u) / 100u;
-                snprintf(line, sizeof(line), "%lu.%lus",
-                         (unsigned long) (tenths_left / 10u), (unsigned long) (tenths_left % 10u));
-                display.set_cursor(text_x, line_height);
-                display.print(line);
-            } else if (safe.message && now_ms < safe.message_until_ms) {
-                // Flashing message (CLICK!) and the next round replace the round and hint
-                if ((now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
-                    display.set_cursor(text_x, 0);
-                    display.print(safe.message);
-                }
-            } else {
-                display.set_cursor(text_x, 0);
-                display.print("ROUND");
-                snprintf(line, sizeof(line), "%d/%d", safe.round + 1, safe.round_count);
-                display.set_cursor(text_x, line_height);
-                display.print(line);
-
-                // Hint flashes between SPIN and KNOB
-                display.set_cursor(text_x, 2 * line_height);
-                display.print((now_ms / SAFE_HINT_FLASH_MS) % 2u == 0u ? "SPIN" : "KNOB");
-            }
-
-            // SAFE+BOMB shows the bomb (time left if SHOW TIME is on) instead of the stopwatch
             const bool combo = active_mode == GameMode::COMBO;
-            display.set_cursor(text_x, 3 * line_height);
-            if (combo) {
-                display.print("BOMB");
-                if (configured_bomb_show_time) {
-                    format_minutes_seconds(line, sizeof(line), bomb_remaining_ms(now_ms) + 999u);
-                } else {
-                    snprintf(line, sizeof(line), "ARMED");
-                }
-            } else {
-                display.print("TIME");
-                format_minutes_seconds(line, sizeof(line), now_ms - safe.start_ms);
-            }
-            display.set_cursor(text_x, 4 * line_height);
+            display.set_font(too_simple);
+            const uint8_t small_line = display.get_font_height();
+
+            // Status: round, clock, and a message line (WAIT countdown or CLICK!)
+            snprintf(line, sizeof(line), "ROUND %d/%d", safe.round + 1, safe.round_count);
+            display.set_cursor(text_x, 0);
             display.print(line);
 
-            display.set_cursor(text_x, 6 * line_height);
-            display.print("0:TRY");
-            if (!combo) { // Enter is locked while the bomb is armed
-                display.set_cursor(text_x, 7 * line_height);
-                display.print("E:QUIT");
+            // SAFE+BOMB shows the bomb (time left if SHOW TIME is on) instead of the stopwatch
+            if (combo) {
+                if (configured_bomb_show_time) {
+                    format_minutes_seconds(line + 5, sizeof(line) - 5, bomb_remaining_ms(now_ms) + 999u);
+                    memcpy(line, "BOMB ", 5);
+                } else {
+                    snprintf(line, sizeof(line), "BOMB ARMED");
+                }
+            } else {
+                format_minutes_seconds(line + 5, sizeof(line) - 5, now_ms - safe.start_ms);
+                memcpy(line, "TIME ", 5);
             }
+            display.set_cursor(text_x, small_line);
+            display.print(line);
+
+            const bool flash_on = (now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u;
+            if (penalty && flash_on) {
+                // Penalty seconds left, in tenths
+                const uint32_t tenths_left = (safe.penalty_until_ms - now_ms + 99u) / 100u;
+                snprintf(line, sizeof(line), "WAIT %lu.%lus",
+                         (unsigned long) (tenths_left / 10u), (unsigned long) (tenths_left % 10u));
+                display.set_cursor(text_x, 2 * small_line);
+                display.print(line);
+            } else if (!penalty && safe.message && now_ms < safe.message_until_ms && flash_on) {
+                display.set_cursor(text_x, 2 * small_line);
+                display.print(safe.message);
+            }
+
+            // How to play
+            display.set_cursor(text_x, 4 * small_line);
+            display.print("FIND NUMBER");
+            display.set_cursor(text_x, 5 * small_line);
+            display.print("FAST BEEPS");
+            display.set_cursor(text_x, 6 * small_line);
+            display.print("= CLOSER");
+
+            // Controls (Enter is locked while the SAFE+BOMB bomb is armed; the code comes next)
+            display.set_cursor(text_x, 7 * small_line);
+            display.print("KNOB: TURN");
+            display.set_cursor(text_x, 8 * small_line);
+            display.print("0: TRY");
+            display.set_cursor(text_x, 9 * small_line);
+            display.print(combo ? "NEXT: CODE" : "E: QUIT");
+            display.set_font(press_start_2p);
             break;
         }
 
@@ -2822,7 +2811,7 @@ static void draw_safe(uint32_t now_ms)
     }
 }
 
-// LED rope as a second proximity meter: flashes with the beeps, yellow (far) to blue (on target).
+// LED rope as a second proximity meter: flashes blue with the indicator LED (the safe beeps).
 // Flashes green when cracked.
 static void render_safe_leds(uint32_t now_ms)
 {
@@ -2831,12 +2820,9 @@ static void render_safe_leds(uint32_t now_ms)
 
     switch (safe.phase) {
         case SafePhase::PICKING:
-            // Whole rope flashes with the screen line; yellow when far, blue within the tolerance
-            if (safe_light_on(now_ms)) {
-                float hue_mix = 1.0f - (float) safe_feedback_distance() / SAFE_HUE_RANGE;
-                hue_mix = std::clamp(hue_mix, 0.0f, 1.0f);
-                const float hue_deg = SAFE_HUE_FAR_DEG + (SAFE_HUE_NEAR_DEG - SAFE_HUE_FAR_DEG) * hue_mix;
-                color = hsv_to_grb((uint16_t) (hue_deg * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
+            // Whole rope flashes blue with the indicator LED
+            if (safe_light_on()) {
+                color = hsv_to_grb((uint16_t) (SAFE_HUE_DEG * HUE_FACTOR), 255, SAFE_LED_BRIGHTNESS);
                 lit_count = NUM_LEDS;
             }
             break;
