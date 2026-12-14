@@ -179,12 +179,14 @@ extern "C" {
 #define TALK_TRIAL_BEEP_PERIOD_MS 3000 // TIME TRIAL: one bomb beep this often
 #define TALK_BAR_LEDS 16             // Indicator LED bar (fitted in place of the LED rope)
 #define TALK_BAR_BRIGHTNESS 80
-#define TALK_BAR_HUE_DEG 120        // LED bar colour (green)
+#define TALK_BAR_HUE_DEG 240        // LED bar colour (blue, so it can't be mixed up with the green LED)
 #define TALK_BAR_HIGH 8              // Wire rules: "more than 8 LEDs lit"
 #define TALK_MESSAGE_MS 1000         // How long "WRONG!" / "DONE!" shows
 #define TALK_MODULE_DONE_MS 800      // Pause after solving a module before the next one appears
 #define TALK_SELECT_BLINK_MS 300     // Blink rate of the selection box
 #define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
+#define TALK_BUTTON_TAP_MS 500       // Button released before this = a tap; held longer = a hold (circles light up)
+#define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read the same this long before a press or release counts
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -2991,13 +2993,14 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
 //   defuser through the modules, solved one at a time.
 //   Bomb indicators, random for each game and fixed for the whole game:
 //     - the green indicator LED is lit or unlit (it shows nothing else in this mode)
-//     - the LED bar (fitted in place of the rope) lights 1-16 LEDs in green
+//     - the LED bar (fitted in place of the rope) lights 1-16 LEDs in blue
 //   TIME TRIAL: stopwatch, each mistake adds TALK_PENALTY_MS, one beep every 3 s.
 //   3 STRIKES: bomb timer from TIME, TALK_STRIKES mistakes or the timer running out explodes it.
 //   Enter is locked while the bomb is live; modules get it as key 'E' (for future modules).
 //
 //   To add a module type: add it to TalkModuleType, give TalkModule its state, then add a case to
-//   talk_generate_module, talk_module_key and talk_draw_module.
+//   talk_generate_module, talk_module_key (key presses) or talk_module_update (held Enter/0),
+//   talk_draw_module, talk_module_action, talk_log_module and talk_log_key.
 // ---------------------------------------------------------------------------
 
 enum class TalkPhase
@@ -3011,6 +3014,7 @@ enum class TalkPhase
 enum class TalkModuleType
 {
     WIRES,
+    BUTTON,
     COUNT
 };
 
@@ -3045,10 +3049,40 @@ struct WiresModule
     bool bar_checked = false; // The LED bar had to be read to find the answer
 };
 
+// Button module: one big button with a word on it. Tap it, or hold it and release on the right digit.
+#define BUTTON_CIRCLES 4
+enum ButtonText
+{
+    BUTTON_HOLD,
+    BUTTON_ABORT,
+    BUTTON_EXPLODE,
+    BUTTON_DETONATE,
+    BUTTON_TAP,
+    BUTTON_TEXT_COUNT
+};
+static const char* const button_texts[BUTTON_TEXT_COUNT] = {"HOLD", "ABORT", "EXPLODE", "DETONATE", "TAP"};
+// Digit the timer must show on release, by lit circle count (1-4). Keep in step with MANUAL.md.
+static const char button_release_digits[BUTTON_CIRCLES + 1] = {0, '4', '1', '5', '2'};
+
+struct ButtonModule
+{
+    uint8_t text = BUTTON_HOLD;
+    bool hold_needed = false;  // false = press and immediately release
+    uint8_t rule = 0;          // Which rule applied (1-based, for the serial log)
+    bool wait_for_up = true;   // Ignore a press that was already down when the module appeared
+    bool raw_down = false;     // Debounce: last raw reading and when it changed
+    uint32_t raw_changed_ms = 0;
+    bool stable_down = false;  // Debounced button state
+    bool down = false;
+    uint32_t down_ms = 0;
+    uint8_t lit = 0;           // Circles lit during a hold (0 until it becomes a hold)
+};
+
 struct TalkModule
 {
     TalkModuleType type = TalkModuleType::WIRES;
     WiresModule wires;
+    ButtonModule button;
 };
 
 struct TalkGame
@@ -3069,6 +3103,7 @@ struct TalkGame
     uint32_t message_until_ms = 0;
     BeepPattern pending_sound = BeepPattern::NONE;
     bool end_sound_played = false;
+    char shown_timer[16] = {};      // Timer text on the last drawn frame (what the defuser saw)
 };
 
 TalkGame talk;
@@ -3226,6 +3261,50 @@ static void generate_wires(WiresModule& m, uint8_t bar_count)
     }
 }
 
+// The manual's button rules: returns true if the button must be held; *rule gets the rule number.
+// Keep in step with button_rule_text and MANUAL.md.
+static bool button_solve(uint8_t text, bool green_lit, uint8_t bar_count, uint8_t* rule)
+{
+    const bool bar_odd = bar_count % 2u == 1u;
+    if (text == BUTTON_HOLD)                          { *rule = 1; return false; }
+    if (text == BUTTON_ABORT && !bar_odd)             { *rule = 2; return false; }
+    if (text == BUTTON_ABORT)                         { *rule = 3; return true; }
+    if (text == BUTTON_EXPLODE && green_lit)          { *rule = 4; return false; }
+    if (text == BUTTON_TAP && green_lit)              { *rule = 5; return false; }
+    if (!green_lit && bar_count > TALK_BAR_HIGH)      { *rule = 6; return false; }
+    if (text == BUTTON_DETONATE && bar_odd)           { *rule = 7; return false; }
+    *rule = 8; return true;
+}
+
+static const char* const button_rule_text[8] = {
+    "says HOLD -> press and immediately release",
+    "says ABORT and LED bar even -> press and immediately release",
+    "says ABORT -> hold",
+    "says EXPLODE and green LED lit -> press and immediately release",
+    "says TAP and green LED lit -> press and immediately release",
+    "green LED unlit and more than 8 LEDs lit -> press and immediately release",
+    "says DETONATE and LED bar odd -> press and immediately release",
+    "otherwise -> hold",
+};
+
+// The indicators are fixed for the game, so the text alone decides the answer. Half the buttons need
+// a hold and half a tap: pick one, then a random text that gives it (any text if none does).
+static void generate_button(ButtonModule& m, bool green_lit, uint8_t bar_count)
+{
+    m = ButtonModule{};
+    const bool want_hold = (rand() % 2) != 0;
+    uint8_t candidates[BUTTON_TEXT_COUNT];
+    uint8_t candidate_count = 0;
+    for (uint8_t text = 0; text < BUTTON_TEXT_COUNT; text++) {
+        uint8_t rule;
+        if (button_solve(text, green_lit, bar_count, &rule) == want_hold) {
+            candidates[candidate_count++] = text;
+        }
+    }
+    m.text = candidate_count > 0 ? candidates[rand() % candidate_count] : (uint8_t) (rand() % BUTTON_TEXT_COUNT);
+    m.hold_needed = button_solve(m.text, green_lit, bar_count, &m.rule);
+}
+
 static void talk_generate_module(TalkModule& module, TalkModuleType type)
 {
     module = TalkModule{};
@@ -3233,6 +3312,9 @@ static void talk_generate_module(TalkModule& module, TalkModuleType type)
     switch (type) {
         case TalkModuleType::WIRES:
             generate_wires(module.wires, talk.bar_count);
+            break;
+        case TalkModuleType::BUTTON:
+            generate_button(module.button, talk.indicator_lit, talk.bar_count);
             break;
         case TalkModuleType::COUNT:
             break;
@@ -3285,6 +3367,16 @@ static void talk_log_module(uint32_t now_ms)
             printf("[TALK]   rule %d: %s -> CUT WIRE %d (LED bar %s)\n", m.rule,
                    wire_rule_text[m.count - WIRES_MIN][m.rule - 1], m.solution + 1,
                    m.bar_checked ? "needed" : "not needed");
+            break;
+        }
+        case TalkModuleType::BUTTON:
+        {
+            const ButtonModule& m = module.button;
+            talk_log(now_ms, "Module %d/%d BUTTON \"%s\"", talk.current + 1, talk.module_count, button_texts[m.text]);
+            printf("[TALK]   green LED %s, bar %d (%s, %s 8)\n", talk.indicator_lit ? "lit" : "unlit", talk.bar_count,
+                   talk.bar_count % 2u ? "odd" : "even", talk.bar_count > TALK_BAR_HIGH ? ">" : "<=");
+            printf("[TALK]   rule %d: %s -> %s\n", m.rule, button_rule_text[m.rule - 1],
+                   m.hold_needed ? "HOLD" : "TAP");
             break;
         }
         case TalkModuleType::COUNT:
@@ -3356,6 +3448,16 @@ static uint32_t talk_remaining_ms(uint32_t now_ms)
     return elapsed_ms < talk.bomb_time_ms ? talk.bomb_time_ms - elapsed_ms : 0;
 }
 
+// The timer exactly as the bomb's screen shows it ("M:SS"): TIME in TIME TRIAL, LEFT in 3 STRIKES
+static void talk_timer_text(char* buffer, size_t size, uint32_t now_ms)
+{
+    if (talk.mode == TALK_MODE_STRIKES) {
+        format_minutes_seconds(buffer, size, talk_remaining_ms(now_ms) + 999u);
+    } else {
+        format_minutes_seconds(buffer, size, talk_trial_time_ms(now_ms));
+    }
+}
+
 static void talk_show_message(const char* message, uint32_t now_ms)
 {
     talk.message = message;
@@ -3413,6 +3515,7 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             }
             break;
         }
+        case TalkModuleType::BUTTON: // Logged by button_update
         case TalkModuleType::COUNT:
             break;
     }
@@ -3444,13 +3547,103 @@ static TalkKeyResult talk_module_key(TalkModule& module, char key)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: return wires_key(module.wires, key);
+        case TalkModuleType::BUTTON: break; // Uses the held state (button_update) instead
         case TalkModuleType::COUNT: break;
     }
     return TalkKeyResult::NONE;
 }
 
-// key is the numpad key pressed this loop, 'E' for Enter, or 0
-static void update_talk(uint32_t now_ms, char key)
+// button_down: Enter or 0 is held. Judged on release: a tap must be shorter than TALK_BUTTON_TAP_MS;
+// a hold must be released when the timer shows the digit for the number of lit circles.
+static TalkKeyResult button_update(ButtonModule& m, uint32_t now_ms, bool raw_down)
+{
+    // Debounce: Enter is read straight from its pin, and contact bounce on a release looked like a
+    // second, very short press (a tap), which counted as an extra mistake on hold buttons
+    if (raw_down != m.raw_down) {
+        m.raw_down = raw_down;
+        m.raw_changed_ms = now_ms;
+    }
+    if (now_ms - m.raw_changed_ms >= TALK_BUTTON_DEBOUNCE_MS) {
+        m.stable_down = m.raw_down;
+    }
+    const bool button_down = m.stable_down;
+
+    // Wait until the button is really up: the raw reading must be up and the debounced state must
+    // have caught up. (Checking only the debounced state let a press still held from the menu, or its
+    // bounce, through before debouncing noticed it, and the quick release then counted as a tap.)
+    if (m.wait_for_up) {
+        m.wait_for_up = m.raw_down || m.stable_down;
+        return TalkKeyResult::NONE;
+    }
+
+    if (button_down) {
+        if (!m.down) {
+            m.down = true;
+            m.down_ms = now_ms;
+            m.lit = 0;
+            talk_log(now_ms, "button pressed");
+        } else if (m.lit == 0 && now_ms - m.down_ms >= TALK_BUTTON_TAP_MS) {
+            if (!m.hold_needed) {
+                // Needed a tap: holding past the tap time is a mistake straight away
+                m.down = false;
+                m.wait_for_up = true; // Wait for the release before the next try
+                talk_log(now_ms, "held past %d ms, needed TAP: WRONG", TALK_BUTTON_TAP_MS);
+                return TalkKeyResult::MISTAKE;
+            }
+            m.lit = (uint8_t) (1 + rand() % BUTTON_CIRCLES);
+            talk_log(now_ms, "holding: %d circle%s lit -> release when the timer shows a %c", m.lit,
+                     m.lit == 1 ? "" : "s", button_release_digits[m.lit]);
+        }
+        return TalkKeyResult::NONE;
+    }
+
+    if (!m.down) {
+        return TalkKeyResult::NONE;
+    }
+
+    // Released
+    m.down = false;
+    const uint32_t held_ms = now_ms - m.down_ms;
+    const bool was_hold = m.lit != 0;
+    const uint8_t lit = m.lit;
+    m.lit = 0;
+    // Judge the timer the defuser was looking at (last frame), not one ticked over since
+    char timer[16];
+    if (talk.shown_timer[0] != '\0') {
+        snprintf(timer, sizeof(timer), "%s", talk.shown_timer);
+    } else {
+        talk_timer_text(timer, sizeof(timer), now_ms);
+    }
+
+    bool correct;
+    if (!m.hold_needed) {
+        correct = !was_hold;
+        talk_log(now_ms, "released after %lu ms (%s), needed TAP: %s", (unsigned long) held_ms,
+                 was_hold ? "HOLD" : "TAP", correct ? "CORRECT" : "WRONG");
+    } else if (!was_hold) {
+        correct = false;
+        talk_log(now_ms, "released after %lu ms (TAP), needed HOLD: WRONG", (unsigned long) held_ms);
+    } else {
+        correct = strchr(timer, button_release_digits[lit]) != nullptr;
+        talk_log(now_ms, "released at timer %s, needed a %c: %s", timer, button_release_digits[lit],
+                 correct ? "CORRECT" : "WRONG");
+    }
+    return correct ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
+}
+
+// Called every loop for modules that use the held state of Enter / 0
+static TalkKeyResult talk_module_update(TalkModule& module, uint32_t now_ms, bool button_down)
+{
+    switch (module.type) {
+        case TalkModuleType::BUTTON: return button_update(module.button, now_ms, button_down);
+        case TalkModuleType::WIRES: break;
+        case TalkModuleType::COUNT: break;
+    }
+    return TalkKeyResult::NONE;
+}
+
+// key: numpad key pressed this loop, 'E' for Enter, or 0. button_down: Enter or 0 is held.
+static void update_talk(uint32_t now_ms, char key, bool button_down)
 {
     if (talk.phase != TalkPhase::PLAYING) {
         return;
@@ -3471,11 +3664,15 @@ static void update_talk(uint32_t now_ms, char key)
         talk_log_module(now_ms);
     }
 
-    if (key == 0) {
-        return;
+    TalkModule& module = talk.modules[talk.current];
+    TalkKeyResult result = TalkKeyResult::NONE;
+    if (key != 0) {
+        result = talk_module_key(module, key);
+        talk_log_key(now_ms, module, key, result); // Before mistakes/current change
     }
-    const TalkKeyResult result = talk_module_key(talk.modules[talk.current], key);
-    talk_log_key(now_ms, talk.modules[talk.current], key, result); // Before mistakes/current change
+    if (result == TalkKeyResult::NONE) {
+        result = talk_module_update(module, now_ms, button_down);
+    }
     switch (result) {
         case TalkKeyResult::SOLVED:
             if (talk.current + 1 >= talk.module_count) {
@@ -3559,10 +3756,55 @@ static void draw_wires(const WiresModule& m, uint32_t now_ms, bool show_selectio
     }
 }
 
+static void fill_circle(int16_t center_x, int16_t center_y, int16_t radius)
+{
+    for (int16_t dy = -radius; dy <= radius; dy++) {
+        const int16_t half = (int16_t) sqrtf((float) (radius * radius - dy * dy));
+        display.draw_fast_hline((uint8_t) (center_x - half), (uint8_t) (center_x + half), (uint8_t) (center_y + dy));
+    }
+}
+
+// Big round button with its word (left), and the 4 hold circles stacked on its right.
+// Pressed: the button fills in, with the word in a cleared box.
+static void draw_button(const ButtonModule& m)
+{
+    const int16_t center_x = 34;
+    const int16_t center_y = 31;
+    const int16_t radius = 27;
+    const char* text = button_texts[m.text];
+    uint8_t text_width, text_height;
+    display.get_str_dimensions(text, &text_width, &text_height);
+    const uint8_t text_x = (uint8_t) (center_x - text_width / 2);
+    const uint8_t text_y = (uint8_t) (center_y - text_height / 2);
+
+    if (m.down) {
+        fill_circle(center_x, center_y, radius);
+        display.fill_rect(1, text_x - 2, text_y - 2, text_x + text_width + 1, text_y + text_height + 1);
+    } else {
+        draw_circle(center_x, center_y, radius);
+        draw_circle(center_x, center_y, radius - 1);
+    }
+    display.set_cursor(text_x, text_y);
+    display.print(text);
+
+    // Hold circles: hollow, the first m.lit from the top filled while held
+    const int16_t circle_x = 75;
+    const int16_t circle_radius = 4;
+    for (uint8_t i = 0; i < BUTTON_CIRCLES; i++) {
+        const int16_t y = (int16_t) (10 + i * 14);
+        if (i < m.lit) {
+            fill_circle(circle_x, y, circle_radius);
+        } else {
+            draw_circle(circle_x, y, circle_radius);
+        }
+    }
+}
+
 static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool show_selection)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: draw_wires(module.wires, now_ms, show_selection); break;
+        case TalkModuleType::BUTTON: draw_button(module.button); break;
         case TalkModuleType::COUNT: break;
     }
 }
@@ -3572,6 +3814,7 @@ static const char* talk_module_action(const TalkModule& module)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: return "0:CUT";
+        case TalkModuleType::BUTTON: return "0:PRESS";
         case TalkModuleType::COUNT: break;
     }
     return "0:ENTER";
@@ -3602,13 +3845,9 @@ static void draw_talk(uint32_t now_ms)
             display.print(line);
 
             display.set_cursor(x, 2 * line_height);
-            if (strikes) {
-                display.print("LEFT");
-                format_minutes_seconds(line, sizeof(line), talk_remaining_ms(now_ms) + 999u);
-            } else {
-                display.print("TIME");
-                format_minutes_seconds(line, sizeof(line), talk_trial_time_ms(now_ms));
-            }
+            display.print(strikes ? "LEFT" : "TIME");
+            talk_timer_text(line, sizeof(line), now_ms);
+            snprintf(talk.shown_timer, sizeof(talk.shown_timer), "%s", line); // The button module checks this text
             display.set_cursor(x, 3 * line_height);
             display.print(line);
 
@@ -3639,10 +3878,15 @@ static void draw_talk(uint32_t now_ms)
                 }
             }
 
-            display.set_cursor(x, 7 * line_height);
-            display.print("STAR: UP"); // The font's * is only 1 px wide
-            display.set_cursor(x, 8 * line_height);
-            display.print("#:DOWN");
+            if (module.type == TalkModuleType::WIRES) {
+                display.set_cursor(x, 7 * line_height);
+                display.print("STAR: UP"); // The font's * is only 1 px wide
+                display.set_cursor(x, 8 * line_height);
+                display.print("#:DOWN");
+            } else if (module.type == TalkModuleType::BUTTON) {
+                display.set_cursor(x, 8 * line_height);
+                display.print("E: PRESS"); // Enter works as the button too
+            }
             display.set_cursor(x, 9 * line_height);
             display.print(talk_module_action(module));
             break;
@@ -3688,7 +3932,7 @@ static void draw_talk(uint32_t now_ms)
     display.set_font(press_start_2p);
 }
 
-// LED bar indicator: bar_count LEDs from LED 0 in green; the rest are off
+// LED bar indicator: bar_count LEDs from LED 0 in blue; the rest are off
 static void render_talk_leds()
 {
     const uint32_t color = hsv_to_grb((uint16_t) (TALK_BAR_HUE_DEG * HUE_FACTOR), 255, TALK_BAR_BRIGHTNESS);
@@ -4042,7 +4286,8 @@ int main() {
             update_combo(now_ms, numpad_key);
         }
         if (!menu_active && active_mode == GameMode::TALK) {
-            update_talk(now_ms, numpad_key != 0 ? numpad_key : (talk_enter ? 'E' : 0));
+            update_talk(now_ms, numpad_key != 0 ? numpad_key : (talk_enter ? 'E' : 0),
+                        btn_active[BUTTON_ENTER] || (numpad_held & numpad_key_bit('0')) != 0);
         }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {

@@ -130,7 +130,23 @@ Gamemodes:
         See specific rules in MANUAL.md
 
     Modules Button
-        To be determined
+        There is large button with text in the center. (Graphic can be a simple circle with text. When pressed, it can invert the colours)
+        There are also 4 circles arranged vertically on the right of the button. This will determine what to do when the button is pressed and the circles randomly light up (turn solid). The circles will be random each time the button is pressed.
+        Enter or 0 could be used to press the button.
+
+        Rules:
+        Follow the rules in order they are listed. Perform the first action that applies:
+        - Several rules here to be followed.
+        - If none of the above apply, hold the button down and refer to "Releasing a Held Button"
+
+        Releasing a Held Button:
+            When holding down a button, the 4 circles on the right will randomly light up. Based on the number of lit circles you must release the button at a specific time.
+            1 lit circle: release when the timer has a 4 in any position.
+            2 lit circles: release when the timer has a 1 in any position.
+            3 lit circles: release when the timer has a 5 in any position.
+            4 lit circles: release when the timer has a 2 in any position.
+
+
 
     Modules Bomb Code Defusal
         To be determined
