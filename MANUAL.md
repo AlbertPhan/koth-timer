@@ -17,6 +17,8 @@ Some rules depend on the bomb itself. Ask the defuser about these; they stay the
 
 The bomb shows 3 to 6 horizontal wires. Cut exactly one: the right one disarms the module.
 
+**Controls:** `*` and `#` move the selection box up and down. **0** or **Enter** cuts the selected wire.
+
 - Wires are counted from the **top**: the top wire is the first wire.
 - Each wire is exactly one of these types:
 
@@ -59,7 +61,9 @@ Count the wires, then use the matching list. Go down the rules in order and foll
 
 ## Module: Button
 
-The bomb shows one big round button with a word on it, and 4 small circles on its right. The defuser presses the button with **0** or **Enter**.
+The bomb shows one big round button with a word on it, and 4 small circles on its right.
+
+**Controls:** **0** or **Enter** is the button.
 
 - **Press and immediately release** means a quick tap: let go within half a second.
 - **Hold** means keep it pressed, then follow "Releasing a Held Button" below.
@@ -90,7 +94,9 @@ While the button is held, some of the 4 circles light up. Count the lit circles 
 
 ## Module: Code
 
-The bomb shows a 4-digit code. Change it with the rules below, then have the defuser type the result. `*` clears their typing.
+The bomb shows a 4-digit code. Change it with the rules below, then have the defuser type the result.
+
+**Controls:** type the 4 digits on the numpad (0 is a digit here). The code is checked as soon as the 4th digit is typed: there is no Enter. `*` clears the typing.
 
 **Go through ALL five rules, top to bottom.** Do every rule that applies, each one to the code you have so far.
 
@@ -117,7 +123,9 @@ Type **8185**.
 
 ## Module: Dial
 
-The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**. The defuser turns the knob to move the needle, then presses **0** or **Enter** to submit.
+The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**.
+
+**Controls:** turn the knob to move the needle. **0** or **Enter** submits the position.
 
 **Step 1.** Find the dot pattern. Its position is your starting answer.
 

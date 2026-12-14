@@ -47,7 +47,7 @@ def inline(t):
 
 css = """
 @page { size: Letter; margin: 12mm 14mm; }
-body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; line-height: 1.32; color: #111; }
+body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; line-height: 1.27; color: #111; }
 h1 { font-size: 22pt; border-bottom: 3px solid #111; padding-bottom: 4px; margin-top: 0; }
 h2 { font-size: 17pt; border-bottom: 1.5px solid #111; padding-bottom: 3px; margin-top: 0; }
 h3 { font-size: 13pt; margin: 14px 0 4px; }
@@ -55,7 +55,7 @@ table { border-collapse: collapse; margin: 8px 0 12px; }
 th, td { border: 1px solid #555; padding: 4px 10px; text-align: left; }
 th { background: #e8e8e8; }
 code { font-family: Consolas, monospace; background: #eee; padding: 0 3px; }
-li { margin: 3px 0; }
+li { margin: 2px 0; }
 table, li { break-inside: avoid; }
 td.dots { font-family: 'Segoe UI Symbol', 'DejaVu Sans', sans-serif; font-size: 15pt; letter-spacing: 3px; line-height: 1.1; }
 """

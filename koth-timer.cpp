@@ -3688,7 +3688,7 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             const uint8_t wire = m.selected;
             if (key == '*' || key == '#') {
                 talk_log(now_ms, "select wire %d (%s)", wire + 1, wire_names[m.types[wire]]);
-            } else if (key == '0' && result == TalkKeyResult::NONE) {
+            } else if ((key == '0' || key == 'E') && result == TalkKeyResult::NONE) {
                 talk_log(now_ms, "wire %d already cut", wire + 1);
             } else if (result == TalkKeyResult::SOLVED) {
                 talk_log(now_ms, "CUT wire %d (%s): CORRECT, module %d/%d done", wire + 1,
@@ -3702,8 +3702,6 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
                              wire_names[m.types[wire]], talk.mistakes + 1,
                              (unsigned long) ((talk.mistakes + 1) * TALK_PENALTY_MS / 1000u));
                 }
-            } else if (key == 'E') {
-                talk_log(now_ms, "ENTER (not used by this module)");
             }
             break;
         }
@@ -3747,6 +3745,7 @@ static TalkKeyResult wires_key(WiresModule& m, char key)
             m.selected = m.selected + 1 >= m.count ? 0 : m.selected + 1;
             break;
         case '0':
+        case 'E': // Enter cuts too
             if (m.cut_mask & (1u << m.selected)) {
                 break; // Already cut
             }
@@ -4167,7 +4166,7 @@ static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool sho
 static const char* talk_module_action(const TalkModule& module)
 {
     switch (module.type) {
-        case TalkModuleType::WIRES: return "0:CUT";
+        case TalkModuleType::WIRES: return "0/E: CUT";
         case TalkModuleType::BUTTON: return "0:PRESS";
         case TalkModuleType::CODE: return "0-9: TYPE";
         case TalkModuleType::DIAL: return "0:SUBMIT";
