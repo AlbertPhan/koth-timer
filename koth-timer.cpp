@@ -75,6 +75,10 @@ extern "C" {
 #define NUMPAD_SETTLE_US 5      // Time for a column to settle after driving a row
 #define NUMPAD_DEBOUNCE_MS 20   // Matrix must be stable this long before a change counts
 
+// Serial debug output
+#define DEBUG_KOTH_STATUS 0     // 1: KOTH scores and buttons once a second (KOTH mode only)
+#define DEBUG_KEYS 1            // 1: every numpad key press
+
 // Buttons
 #define BUTTON_LOCK_TIME_MS 10
 #define BUTTON_LONG_PRESS_MS 500
@@ -163,7 +167,24 @@ extern "C" {
 #define SAFE_ROUNDS_MIN 1
 #define SAFE_ROUNDS_MAX 10
 #define DEFAULT_SAFE_ROUNDS 3
-#define COMBO_BOMB_SOUND_LEVEL_MAX 20 // SAFE+BOMB: armed bomb beeps use the AUTO sound level, capped here
+#define EAR_SAFE_SOUND_LEVEL_MAX 20 // Cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
+// Talk & Defuse
+#define TALK_MODULES_MAX 10
+#define TALK_TIME_MIN_SECONDS 30     // 3 STRIKES bomb time
+#define TALK_TIME_MAX_SECONDS 600
+#define TALK_TIME_STEP_SECONDS 10
+#define DEFAULT_TALK_TIME 300
+#define TALK_STRIKES 3               // 3 STRIKES: this many mistakes explodes the bomb
+#define TALK_PENALTY_MS 15000        // TIME TRIAL: added to the time for each mistake
+#define TALK_TRIAL_BEEP_PERIOD_MS 3000 // TIME TRIAL: one bomb beep this often
+#define TALK_BAR_LEDS 16             // Indicator LED bar (fitted in place of the LED rope)
+#define TALK_BAR_BRIGHTNESS 80
+#define TALK_BAR_HUE_DEG 120        // LED bar colour (green)
+#define TALK_BAR_HIGH 8              // Wire rules: "more than 8 LEDs lit"
+#define TALK_MESSAGE_MS 1000         // How long "WRONG!" / "DONE!" shows
+#define TALK_MODULE_DONE_MS 800      // Pause after solving a module before the next one appears
+#define TALK_SELECT_BLINK_MS 300     // Blink rate of the selection box
+#define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -323,8 +344,8 @@ static void numpad_scan()
         numpad_pressed = raw & ~numpad_held;
         numpad_held = raw;
         for (uint8_t key = 0; key < NUMPAD_KEYS; key++) {
-            if (numpad_pressed & (1u << key)) {
-                printf("\nNumpad key: %c\n", numpad_keymap[key]);
+            if (DEBUG_KEYS && (numpad_pressed & (1u << key))) {
+                printf("Numpad key: %c\n", numpad_keymap[key]);
             }
         }
     }
@@ -384,6 +405,10 @@ enum MenuItemID
     SAFE_START,
     SAFE_ROUNDS,
     COMBO_START,
+    TALK_START,
+    TALK_MODE,
+    TALK_TIME,
+    TALK_MODULES,
     ENTER_BOOTLOADER,
     NUMPAD_TEST,
     LED_TEST,
@@ -486,12 +511,23 @@ MenuItem combo_menu_items[] = {
 };
 MenuScreen combo_menu_screen("SAFE+BOMB", combo_menu_items);
 
+// Talk & Defuse menu
+MenuItem talk_menu_items[] = {
+    MenuItem("START TALKING!", ACTION, TALK_START),
+    MenuItem("MODE", EDIT_VALUE, TALK_MODE),
+    MenuItem("TIME", EDIT_VALUE, TALK_TIME),
+    MenuItem("MODULES", EDIT_VALUE, TALK_MODULES),
+    MenuItem("BACK", BACK),
+};
+MenuScreen talk_menu_screen("TALK & DEFUSE", talk_menu_items);
+
 // Main menu
 MenuItem main_menu_items[] = {
     MenuItem("CLASSIC KOTH", &classic_koth_menu_screen),
     MenuItem("BOMB DEFUSE", &bomb_defuse_menu_screen),
     MenuItem("SAFE PICK", &safe_pick_menu_screen),
     MenuItem("SAFE+BOMB", &combo_menu_screen),
+    MenuItem("TALK & DEFUSE", &talk_menu_screen),
     MenuItem("SYSTEM", &system_menu_screen),
 };
 MenuScreen main_menu_screen("GAME MODE", main_menu_items);
@@ -531,6 +567,16 @@ uint32_t configured_bomb_ttt_mode = 0;  // TOGGLE: TTT-style bomb (pot sets the 
 uint32_t configured_safe_rounds = DEFAULT_SAFE_ROUNDS;
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
+enum TalkMode
+{
+    TALK_MODE_TRIAL,   // Time penalty per mistake, no explosion
+    TALK_MODE_STRIKES, // Bomb timer, 3 mistakes explodes
+    TALK_MODE_COUNT
+};
+static const char* const talk_mode_names[TALK_MODE_COUNT] = {"TRIAL", "3 STRIKES"};
+uint32_t configured_talk_mode = TALK_MODE_TRIAL;
+uint32_t configured_talk_time_seconds = DEFAULT_TALK_TIME; // 3 STRIKES only
+uint32_t configured_talk_modules = 0; // 0 = EACH (one of every module type), else that many random modules
 
 enum BeepTone
 {
@@ -651,13 +697,15 @@ BombGame bomb;
 bool bomb_start_requested = false; // Set by the menu, handled by the main loop
 bool safe_start_requested = false;
 bool combo_start_requested = false;
+bool talk_start_requested = false;
 
 enum class GameMode
 {
     KOTH,
     BOMB,
     SAFE,
-    COMBO // SAFE+BOMB: crack the safe, then type the defuse code, all on one bomb timer
+    COMBO, // SAFE+BOMB: crack the safe, then type the defuse code, all on one bomb timer
+    TALK   // TALK & DEFUSE: experts with the manual talk the defuser through the modules
 };
 
 GameMode active_mode = GameMode::KOTH;
@@ -699,6 +747,9 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
     static const MenuValue beeper_tone = {&configured_beeper_tone, 0, TONE_COUNT - 1, 1, "", beep_tone_names};
+    static const MenuValue talk_mode = {&configured_talk_mode, 0, TALK_MODE_COUNT - 1, 1, "", talk_mode_names};
+    static const MenuValue talk_time = {&configured_talk_time_seconds, TALK_TIME_MIN_SECONDS, TALK_TIME_MAX_SECONDS, TALK_TIME_STEP_SECONDS, "s"};
+    static const MenuValue talk_modules = {&configured_talk_modules, 0, TALK_MODULES_MAX, 1, "", nullptr, "EACH"};
 
     switch (id) {
         case KOTH_ROUND_TIME:  return &koth_round_time;
@@ -713,6 +764,9 @@ static const MenuValue* menu_value(MenuItemID id)
         case BEEPER_TEST:      return &beeper_volume; // Pot sets VOLUME while hovering TEST BEEP
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
+        case TALK_MODE:        return &talk_mode;
+        case TALK_TIME:        return &talk_time;
+        case TALK_MODULES:     return &talk_modules;
         default:               return nullptr;
     }
 }
@@ -1137,6 +1191,11 @@ void handle_menu()
                     active_mode = GameMode::COMBO;
                     combo_start_requested = true;
                     menu_active = false;
+                } else if (selected.item_id == TALK_START) {
+                    printf("Talk & defuse game start\n");
+                    active_mode = GameMode::TALK;
+                    talk_start_requested = true;
+                    menu_active = false;
                 } else if (selected.item_id == LED_TEST) {
                     led_test_active = true;
                     start_pot_edit();
@@ -1213,6 +1272,8 @@ static BuzzerState buzzer;
 static uint16_t buzzer_pwm_wrap = 0;
 static bool indicator_follows_beeper = false; // Set each loop: the indicator LED lights with every beep (in a game, not the menus)
 static bool indicator_extra_on = false;       // Set each loop: key flash / penalty / time warning blinks
+static bool indicator_override = false;       // Set each loop: the indicator LED shows only indicator_override_on
+static bool indicator_override_on = false;    // (TALK & DEFUSE uses the LED as a bomb indicator)
 static bool safe_sound_style = false;     // Safe pick in play: every sound uses the LOW tone at SAFE_BEEP_VOLUME_PERCENT
 static uint32_t safe_pulse_start_ms = 0;   // When the last proximity beep started (times the flashing line)
 // SAFE+BOMB: the COMBO pattern runs a bomb beep timer and a safe beep timer on the one buzzer.
@@ -1336,7 +1397,8 @@ static void buzzer_output(bool on) {
     // Follows the beep pattern even when the sound is muted (SOUND off)
     // In the SAFE+BOMB safe stage it follows only the safe beep timer (even while a bomb beep is sounding)
     const bool led_beep = buzzer.pattern == BeepPattern::COMBO ? combo_safe_beep_on : on;
-    gpio_put(INDICATOR_LED_PIN, (indicator_follows_beeper && led_beep) || indicator_extra_on);
+    gpio_put(INDICATOR_LED_PIN, indicator_override ? indicator_override_on
+                                                   : (indicator_follows_beeper && led_beep) || indicator_extra_on);
     BeepTone tone;
     uint32_t volume_percent;
     current_tone_volume(&tone, &volume_percent);
@@ -2884,7 +2946,7 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
 {
     // Armed bomb beeps (both stages): VOLUME as an AUTO sound level, capped so they don't blast your ears
     const uint32_t bomb_level = bomb.phase == BombPhase::ARMED && !in_menu
-        ? std::min<uint32_t>(configured_beeper_volume_percent, COMBO_BOMB_SOUND_LEVEL_MAX) : 0;
+        ? std::min<uint32_t>(configured_beeper_volume_percent, EAR_SAFE_SOUND_LEVEL_MAX) : 0;
     buzzer_level_override = bomb_level;
 
     if (in_menu) {
@@ -2919,6 +2981,765 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
     } else {
         update_bomb_sound(now_ms); // CODE stage beeps and the end sounds, same as the bomb game
         buzzer_level_override = bomb_level; // update_bomb_sound clears it (not a TTT bomb)
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// TALK & DEFUSE game logic
+//   One player (the defuser) sees the bomb; the experts have the manual (MANUAL.md). They talk the
+//   defuser through the modules, solved one at a time.
+//   Bomb indicators, random for each game and fixed for the whole game:
+//     - the green indicator LED is lit or unlit (it shows nothing else in this mode)
+//     - the LED bar (fitted in place of the rope) lights 1-16 LEDs in green
+//   TIME TRIAL: stopwatch, each mistake adds TALK_PENALTY_MS, one beep every 3 s.
+//   3 STRIKES: bomb timer from TIME, TALK_STRIKES mistakes or the timer running out explodes it.
+//   Enter is locked while the bomb is live; modules get it as key 'E' (for future modules).
+//
+//   To add a module type: add it to TalkModuleType, give TalkModule its state, then add a case to
+//   talk_generate_module, talk_module_key and talk_draw_module.
+// ---------------------------------------------------------------------------
+
+enum class TalkPhase
+{
+    IDLE,
+    PLAYING,
+    DEFUSED,
+    EXPLODED
+};
+
+enum class TalkModuleType
+{
+    WIRES,
+    COUNT
+};
+
+enum class TalkKeyResult
+{
+    NONE,
+    SOLVED,
+    MISTAKE
+};
+
+// Wires module: 3-6 horizontal wires, cut the one the manual's rules point to
+#define WIRES_MIN 3
+#define WIRES_MAX 6
+enum WireType
+{
+    WIRE_SOLID,
+    WIRE_DASHED,
+    WIRE_DOTTED,
+    WIRE_WAVY,     // Sine wave
+    WIRE_SAWTOOTH,
+    WIRE_TYPE_COUNT
+};
+
+struct WiresModule
+{
+    uint8_t count = 0;
+    uint8_t types[WIRES_MAX] = {};
+    uint8_t selected = 0;
+    uint8_t cut_mask = 0;   // Bit n set = wire n is cut
+    uint8_t solution = 0;   // Index of the wire to cut
+    uint8_t rule = 0;       // Which rule picked it (1-based, for the serial log)
+    bool bar_checked = false; // The LED bar had to be read to find the answer
+};
+
+struct TalkModule
+{
+    TalkModuleType type = TalkModuleType::WIRES;
+    WiresModule wires;
+};
+
+struct TalkGame
+{
+    TalkPhase phase = TalkPhase::IDLE;
+    uint8_t mode = TALK_MODE_TRIAL;
+    TalkModule modules[TALK_MODULES_MAX];
+    uint8_t module_count = 0;
+    uint8_t current = 0;            // Module being solved
+    uint8_t mistakes = 0;
+    bool indicator_lit = false;     // Green LED indicator
+    uint8_t bar_count = 1;          // LED bar indicator: LEDs lit
+    uint32_t start_ms = 0;
+    uint32_t end_ms = 0;
+    uint32_t bomb_time_ms = 0;      // 3 STRIKES
+    uint32_t next_module_ms = 0;    // Non-zero: module solved, next one appears at this time
+    const char* message = nullptr;
+    uint32_t message_until_ms = 0;
+    BeepPattern pending_sound = BeepPattern::NONE;
+    bool end_sound_played = false;
+};
+
+TalkGame talk;
+
+// Counts wires of one type
+static uint8_t wires_count_type(const WiresModule& m, uint8_t type)
+{
+    uint8_t n = 0;
+    for (uint8_t i = 0; i < m.count; i++) {
+        n += m.types[i] == type;
+    }
+    return n;
+}
+
+// Index of the last wire of a type (only called when there is one)
+static uint8_t wires_last_of_type(const WiresModule& m, uint8_t type)
+{
+    for (int8_t i = (int8_t) m.count - 1; i >= 0; i--) {
+        if (m.types[i] == type) {
+            return (uint8_t) i;
+        }
+    }
+    return m.count - 1;
+}
+
+// The manual's wire rules. Returns the wire to cut; *rule gets the rule number (1-based) that applied
+// and *bar_checked whether a rule needed the LED bar (its other condition was true).
+// Keep in step with wire_rule_text and MANUAL.md.
+static uint8_t wires_solve(const WiresModule& m, uint8_t bar_count, uint8_t* rule, bool* bar_checked)
+{
+    const bool bar_odd = bar_count % 2u == 1u;
+    const bool bar_high = bar_count > TALK_BAR_HIGH;
+    const uint8_t last = m.count - 1;
+    const uint8_t last_type = m.types[last];
+    const uint8_t solid = wires_count_type(m, WIRE_SOLID);
+    const uint8_t dashed = wires_count_type(m, WIRE_DASHED);
+    const uint8_t dotted = wires_count_type(m, WIRE_DOTTED);
+    const uint8_t wavy = wires_count_type(m, WIRE_WAVY);
+    const uint8_t sawtooth = wires_count_type(m, WIRE_SAWTOOTH);
+    *bar_checked = false;
+
+    switch (m.count) {
+        case 3:
+            if (dashed == 0) {
+                *bar_checked = true;
+                if (!bar_odd)            { *rule = 1; return 1; }
+            }
+            if (last_type == WIRE_WAVY)  { *rule = 2; return last; }
+            if (dotted > 1) {
+                *bar_checked = true;
+                if (bar_high)            { *rule = 3; return wires_last_of_type(m, WIRE_DOTTED); }
+            }
+            *rule = 4; return last;
+        case 4:
+            if (dashed > 1) {
+                *bar_checked = true;
+                if (bar_odd)             { *rule = 1; return wires_last_of_type(m, WIRE_DASHED); }
+            }
+            if (last_type == WIRE_SOLID && dashed == 0) { *rule = 2; return 0; }
+            if (sawtooth == 1)           { *rule = 3; return 0; }
+            if (solid > 1) {
+                *bar_checked = true;
+                if (bar_high)            { *rule = 4; return last; }
+            }
+            *rule = 5; return 1;
+        case 5:
+            if (last_type == WIRE_SAWTOOTH) {
+                *bar_checked = true;
+                if (bar_odd)             { *rule = 1; return 3; }
+            }
+            if (dashed == 1 && solid > 1) { *rule = 2; return 0; }
+            if (wavy == 0) {
+                *bar_checked = true;
+                if (bar_high)            { *rule = 3; return 1; }
+            }
+            *rule = 4; return 0;
+        default: // 6
+            if (solid == 0) {
+                *bar_checked = true;
+                if (bar_odd)             { *rule = 1; return 2; }
+            }
+            if (solid == 1 && dotted > 1) { *rule = 2; return 3; }
+            if (dashed == 0) {
+                *bar_checked = true;
+                if (!bar_odd)            { *rule = 3; return last; }
+            }
+            *rule = 4; return 3;
+    }
+}
+
+// Rule wording for the serial log: [wire count - 3][rule - 1]. Keep in step with wires_solve and MANUAL.md.
+static const char* const wire_rule_text[4][5] = {
+    { // 3 wires
+        "no dashed wires and LED bar even -> cut the second wire",
+        "last wire is wavy -> cut the last wire",
+        "more than one dotted wire and more than 8 LEDs lit -> cut the last dotted wire",
+        "otherwise -> cut the last wire",
+        nullptr },
+    { // 4 wires
+        "more than one dashed wire and LED bar odd -> cut the last dashed wire",
+        "last wire is solid and no dashed wires -> cut the first wire",
+        "exactly one sawtooth wire -> cut the first wire",
+        "more than one solid wire and more than 8 LEDs lit -> cut the last wire",
+        "otherwise -> cut the second wire" },
+    { // 5 wires
+        "last wire is sawtooth and LED bar odd -> cut the fourth wire",
+        "exactly one dashed wire and more than one solid wire -> cut the first wire",
+        "no wavy wires and more than 8 LEDs lit -> cut the second wire",
+        "otherwise -> cut the first wire",
+        nullptr },
+    { // 6 wires
+        "no solid wires and LED bar odd -> cut the third wire",
+        "exactly one solid wire and more than one dotted wire -> cut the fourth wire",
+        "no dashed wires and LED bar even -> cut the last wire",
+        "otherwise -> cut the fourth wire",
+        nullptr },
+};
+
+static uint8_t wires_rule_count(uint8_t wire_count)
+{
+    return wire_count == 4 ? 5 : 4;
+}
+
+// Random wires, weighted for better games:
+//   - half the modules need the LED bar read to find the answer, half don't
+//   - within that, a random target rule, so every rule comes up regularly
+// Wires are rebuilt until both match. If the target rule can't happen that way, the first try that
+// matched the LED bar half is used.
+static void generate_wires(WiresModule& m, uint8_t bar_count)
+{
+    m = WiresModule{};
+    m.count = (uint8_t) (WIRES_MIN + rand() % (WIRES_MAX - WIRES_MIN + 1));
+    const bool want_bar = (rand() % 2) != 0;
+    const uint8_t target_rule = (uint8_t) (1 + rand() % wires_rule_count(m.count));
+    WiresModule fallback;
+    bool have_fallback = false;
+    for (uint16_t attempt = 0; attempt < TALK_GENERATE_ATTEMPTS; attempt++) {
+        for (uint8_t i = 0; i < m.count; i++) {
+            m.types[i] = (uint8_t) (rand() % WIRE_TYPE_COUNT);
+        }
+        m.solution = wires_solve(m, bar_count, &m.rule, &m.bar_checked);
+        if (m.bar_checked != want_bar) {
+            continue;
+        }
+        if (m.rule == target_rule) {
+            return;
+        }
+        if (!have_fallback) {
+            fallback = m;
+            have_fallback = true;
+        }
+    }
+    if (have_fallback) {
+        m = fallback;
+    }
+}
+
+static void talk_generate_module(TalkModule& module, TalkModuleType type)
+{
+    module = TalkModule{};
+    module.type = type;
+    switch (type) {
+        case TalkModuleType::WIRES:
+            generate_wires(module.wires, talk.bar_count);
+            break;
+        case TalkModuleType::COUNT:
+            break;
+    }
+}
+
+// ----- Serial log: every line starts with [TALK] and the game time -----
+static const char* const wire_names[WIRE_TYPE_COUNT] = {"SOLID", "DASHED", "DOTTED", "WAVY", "SAWTOOTH"};
+
+// "M:SS.t"
+static void format_minutes_tenths(char* buffer, size_t size, uint32_t ms)
+{
+    const uint32_t seconds = ms / 1000u;
+    snprintf(buffer, size, "%lu:%02lu.%lu", (unsigned long) (seconds / 60u), (unsigned long) (seconds % 60u),
+             (unsigned long) (ms % 1000u / 100u));
+}
+
+// Prints "[TALK] M:SS.t " then the message and a newline
+static void talk_log(uint32_t now_ms, const char* format, ...)
+{
+    char time_text[16];
+    format_minutes_tenths(time_text, sizeof(time_text), now_ms - talk.start_ms);
+    printf("[TALK] %s ", time_text);
+    va_list args;
+    va_start(args, format);
+    vprintf(format, args);
+    va_end(args);
+    printf("\n");
+}
+
+// Logged when a module becomes the active one, so its answer is the latest thing in the log
+static void talk_log_module(uint32_t now_ms)
+{
+    const TalkModule& module = talk.modules[talk.current];
+    switch (module.type) {
+        case TalkModuleType::WIRES:
+        {
+            const WiresModule& m = module.wires;
+            talk_log(now_ms, "Module %d/%d WIRES (%d wires)", talk.current + 1, talk.module_count, m.count);
+            printf("[TALK]  ");
+            for (uint8_t i = 0; i < m.count; i++) {
+                printf(" %d %s ", i + 1, wire_names[m.types[i]]);
+            }
+            printf("\n");
+            printf("[TALK]   counts: solid %d, dashed %d, dotted %d, wavy %d, sawtooth %d; bar %d (%s, %s 8)\n",
+                   wires_count_type(m, WIRE_SOLID), wires_count_type(m, WIRE_DASHED),
+                   wires_count_type(m, WIRE_DOTTED), wires_count_type(m, WIRE_WAVY),
+                   wires_count_type(m, WIRE_SAWTOOTH), talk.bar_count, talk.bar_count % 2u ? "odd" : "even",
+                   talk.bar_count > TALK_BAR_HIGH ? ">" : "<=");
+            printf("[TALK]   rule %d: %s -> CUT WIRE %d (LED bar %s)\n", m.rule,
+                   wire_rule_text[m.count - WIRES_MIN][m.rule - 1], m.solution + 1,
+                   m.bar_checked ? "needed" : "not needed");
+            break;
+        }
+        case TalkModuleType::COUNT:
+            break;
+    }
+}
+
+static void start_talk_game(uint32_t now_ms)
+{
+    talk = TalkGame{};
+    srand(time_us_32());
+    talk.mode = (uint8_t) configured_talk_mode;
+    talk.bomb_time_ms = configured_talk_time_seconds * 1000u;
+    talk.indicator_lit = (rand() % 2) != 0;
+    talk.bar_count = (uint8_t) (1 + rand() % TALK_BAR_LEDS);
+
+    // EACH: one of every module type, in random order. Otherwise that many random modules.
+    const uint8_t type_count = (uint8_t) TalkModuleType::COUNT;
+    TalkModuleType order[TALK_MODULES_MAX];
+    if (configured_talk_modules == 0) {
+        talk.module_count = type_count;
+        for (uint8_t i = 0; i < type_count; i++) {
+            order[i] = (TalkModuleType) i;
+        }
+        for (uint8_t i = type_count - 1; i > 0; i--) { // Shuffle
+            const uint8_t j = (uint8_t) (rand() % (i + 1));
+            std::swap(order[i], order[j]);
+        }
+    } else {
+        talk.module_count = (uint8_t) configured_talk_modules;
+        for (uint8_t i = 0; i < talk.module_count; i++) {
+            order[i] = (TalkModuleType) (rand() % type_count);
+        }
+    }
+
+    for (uint8_t i = 0; i < talk.module_count; i++) {
+        talk_generate_module(talk.modules[i], order[i]);
+    }
+
+    talk.start_ms = now_ms;
+    talk.phase = TalkPhase::PLAYING;
+    stop_buzzer();
+
+    if (talk.mode == TALK_MODE_STRIKES) {
+        printf("[TALK] ===== START: 3 STRIKES, %lus, %d module%s%s =====\n",
+               (unsigned long) configured_talk_time_seconds, talk.module_count, talk.module_count == 1 ? "" : "s",
+               configured_talk_modules == 0 ? " (EACH)" : "");
+    } else {
+        printf("[TALK] ===== START: TRIAL, %d module%s%s =====\n",
+               talk.module_count, talk.module_count == 1 ? "" : "s", configured_talk_modules == 0 ? " (EACH)" : "");
+    }
+    printf("[TALK] Green LED: %s   LED bar: %d (%s)\n", talk.indicator_lit ? "ON" : "OFF",
+           talk.bar_count, talk.bar_count % 2u ? "ODD" : "EVEN");
+    talk_log_module(now_ms);
+}
+
+// Time shown in TIME TRIAL: time taken plus the mistake penalties
+static uint32_t talk_trial_time_ms(uint32_t now_ms)
+{
+    const uint32_t end_ms = talk.phase == TalkPhase::PLAYING ? now_ms : talk.end_ms;
+    return end_ms - talk.start_ms + talk.mistakes * TALK_PENALTY_MS;
+}
+
+// 3 STRIKES bomb time left
+static uint32_t talk_remaining_ms(uint32_t now_ms)
+{
+    const uint32_t end_ms = talk.phase == TalkPhase::PLAYING ? now_ms : talk.end_ms;
+    const uint32_t elapsed_ms = end_ms - talk.start_ms;
+    return elapsed_ms < talk.bomb_time_ms ? talk.bomb_time_ms - elapsed_ms : 0;
+}
+
+static void talk_show_message(const char* message, uint32_t now_ms)
+{
+    talk.message = message;
+    talk.message_until_ms = now_ms + TALK_MESSAGE_MS;
+}
+
+static void talk_end(TalkPhase phase, uint32_t now_ms)
+{
+    talk.phase = phase;
+    talk.end_ms = now_ms;
+
+    char time_text[16];
+    const bool defused = phase == TalkPhase::DEFUSED;
+    const uint8_t solved = talk.current + (defused ? 1 : 0);
+    if (talk.mode == TALK_MODE_STRIKES) {
+        format_minutes_tenths(time_text, sizeof(time_text), talk_remaining_ms(now_ms));
+        printf("[TALK] ===== %s: modules %d/%d, strikes %d/%d, time left %s =====\n",
+               defused ? "DEFUSED" : talk.mistakes >= TALK_STRIKES ? "EXPLODED (3 STRIKES)" : "EXPLODED (OUT OF TIME)",
+               solved, talk.module_count, talk.mistakes, TALK_STRIKES, time_text);
+    } else {
+        char taken_text[16];
+        format_minutes_tenths(time_text, sizeof(time_text), talk_trial_time_ms(now_ms));
+        format_minutes_tenths(taken_text, sizeof(taken_text), now_ms - talk.start_ms);
+        printf("[TALK] ===== DEFUSED: time %s (%s + %dx%lus), mistakes %d =====\n",
+               time_text, taken_text, talk.mistakes, (unsigned long) (TALK_PENALTY_MS / 1000u), talk.mistakes);
+    }
+}
+
+// One line per key in the game: selection moves, cuts and their result
+static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, TalkKeyResult result)
+{
+    switch (module.type) {
+        case TalkModuleType::WIRES:
+        {
+            const WiresModule& m = module.wires;
+            const uint8_t wire = m.selected;
+            if (key == '*' || key == '#') {
+                talk_log(now_ms, "select wire %d (%s)", wire + 1, wire_names[m.types[wire]]);
+            } else if (key == '0' && result == TalkKeyResult::NONE) {
+                talk_log(now_ms, "wire %d already cut", wire + 1);
+            } else if (result == TalkKeyResult::SOLVED) {
+                talk_log(now_ms, "CUT wire %d (%s): CORRECT, module %d/%d done", wire + 1,
+                         wire_names[m.types[wire]], talk.current + 1, talk.module_count);
+            } else if (result == TalkKeyResult::MISTAKE) {
+                if (talk.mode == TALK_MODE_STRIKES) {
+                    talk_log(now_ms, "CUT wire %d (%s): WRONG, strikes %d/%d", wire + 1,
+                             wire_names[m.types[wire]], talk.mistakes + 1, TALK_STRIKES);
+                } else {
+                    talk_log(now_ms, "CUT wire %d (%s): WRONG, mistakes %d, penalty +%lus", wire + 1,
+                             wire_names[m.types[wire]], talk.mistakes + 1,
+                             (unsigned long) ((talk.mistakes + 1) * TALK_PENALTY_MS / 1000u));
+                }
+            } else if (key == 'E') {
+                talk_log(now_ms, "ENTER (not used by this module)");
+            }
+            break;
+        }
+        case TalkModuleType::COUNT:
+            break;
+    }
+}
+
+static TalkKeyResult wires_key(WiresModule& m, char key)
+{
+    switch (key) {
+        case '*':
+            m.selected = m.selected == 0 ? m.count - 1 : m.selected - 1;
+            break;
+        case '#':
+            m.selected = m.selected + 1 >= m.count ? 0 : m.selected + 1;
+            break;
+        case '0':
+            if (m.cut_mask & (1u << m.selected)) {
+                break; // Already cut
+            }
+            m.cut_mask |= (uint8_t) (1u << m.selected);
+            return m.selected == m.solution ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
+        default:
+            break;
+    }
+    return TalkKeyResult::NONE;
+}
+
+// key: numpad key, or 'E' for Enter
+static TalkKeyResult talk_module_key(TalkModule& module, char key)
+{
+    switch (module.type) {
+        case TalkModuleType::WIRES: return wires_key(module.wires, key);
+        case TalkModuleType::COUNT: break;
+    }
+    return TalkKeyResult::NONE;
+}
+
+// key is the numpad key pressed this loop, 'E' for Enter, or 0
+static void update_talk(uint32_t now_ms, char key)
+{
+    if (talk.phase != TalkPhase::PLAYING) {
+        return;
+    }
+
+    if (talk.mode == TALK_MODE_STRIKES && talk_remaining_ms(now_ms) == 0) {
+        talk_end(TalkPhase::EXPLODED, now_ms);
+        return;
+    }
+
+    // Short pause after a module is solved, then the next one
+    if (talk.next_module_ms != 0) {
+        if ((int32_t) (now_ms - talk.next_module_ms) < 0) {
+            return;
+        }
+        talk.next_module_ms = 0;
+        talk.current++;
+        talk_log_module(now_ms);
+    }
+
+    if (key == 0) {
+        return;
+    }
+    const TalkKeyResult result = talk_module_key(talk.modules[talk.current], key);
+    talk_log_key(now_ms, talk.modules[talk.current], key, result); // Before mistakes/current change
+    switch (result) {
+        case TalkKeyResult::SOLVED:
+            if (talk.current + 1 >= talk.module_count) {
+                talk_end(TalkPhase::DEFUSED, now_ms);
+            } else {
+                talk.next_module_ms = now_ms + TALK_MODULE_DONE_MS;
+                talk_show_message("DONE!", now_ms);
+                talk.pending_sound = BeepPattern::DEFUSED;
+            }
+            break;
+        case TalkKeyResult::MISTAKE:
+            talk.mistakes++;
+            if (talk.mode == TALK_MODE_STRIKES && talk.mistakes >= TALK_STRIKES) {
+                talk_end(TalkPhase::EXPLODED, now_ms);
+            } else {
+                talk_show_message("WRONG!", now_ms);
+                talk.pending_sound = BeepPattern::SAFE_WRONG;
+            }
+            break;
+        case TalkKeyResult::NONE:
+            break;
+    }
+}
+
+// Vertical offset of a wire's line at step x along it (dashed/dotted gaps are handled by the caller)
+static int8_t wire_offset(uint8_t type, uint8_t x)
+{
+    static const int8_t sine[12] = {0, 1, 2, 2, 2, 1, 0, -1, -2, -2, -2, -1}; // Period 12 px, +/-2 px
+    switch (type) {
+        case WIRE_WAVY:     return sine[x % 12];
+        case WIRE_SAWTOOTH: return (int8_t) (2 - (x % 8) * 5 / 8); // Ramps up 4 px over 8 px, then drops
+        default:            return 0;
+    }
+}
+
+// Whether a wire's line has a pixel at step x (gaps for dashed and dotted)
+static bool wire_drawn(uint8_t type, uint8_t x)
+{
+    switch (type) {
+        case WIRE_DASHED: return x % 8 < 5; // 5 on, 3 off
+        case WIRE_DOTTED: return x % 3 == 0; // 1 on, 2 off
+        default:          return true;
+    }
+}
+
+// Wires in the area left of x = 82, centred vertically, 10 px apart
+static void draw_wires(const WiresModule& m, uint32_t now_ms, bool show_selection)
+{
+    const uint8_t spacing = 10;
+    const uint8_t first_y = (uint8_t) ((DISPLAY_HEIGHT - m.count * spacing) / 2 + spacing / 2);
+    const uint8_t line_start_x = 4;
+    const uint8_t line_end_x = 77;
+    const uint8_t cut_start_x = 38; // Gap shown in a cut wire
+    const uint8_t cut_end_x = 45;
+
+    for (uint8_t i = 0; i < m.count; i++) {
+        const uint8_t y = first_y + i * spacing;
+        const uint8_t type = m.types[i];
+        const bool cut = m.cut_mask & (1u << i);
+        int16_t previous_y = -1;
+        for (uint8_t x = line_start_x; x <= line_end_x; x++) {
+            const uint8_t step = x - line_start_x;
+            if ((cut && x >= cut_start_x && x <= cut_end_x) || !wire_drawn(type, step)) {
+                previous_y = -1;
+                continue;
+            }
+            // Cut ends droop by a pixel
+            const uint8_t droop = (cut && (x == cut_start_x - 1 || x == cut_end_x + 1)) ? 1 : 0;
+            const int16_t pixel_y = y + wire_offset(type, step) + droop;
+            // Join big steps (the sawtooth's drop) with a vertical line
+            if (previous_y >= 0 && (pixel_y - previous_y > 1 || previous_y - pixel_y > 1)) {
+                display.draw_fast_vline((uint8_t) std::min(previous_y, pixel_y), (uint8_t) std::max(previous_y, pixel_y), x);
+            } else {
+                display.draw_pixel(x, (uint8_t) pixel_y);
+            }
+            previous_y = pixel_y;
+        }
+        if (show_selection && i == m.selected && (now_ms / TALK_SELECT_BLINK_MS) % 2u == 0u) {
+            display.draw_box(0, y - 4, 81, y + 4);
+        }
+    }
+}
+
+static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool show_selection)
+{
+    switch (module.type) {
+        case TalkModuleType::WIRES: draw_wires(module.wires, now_ms, show_selection); break;
+        case TalkModuleType::COUNT: break;
+    }
+}
+
+// Controls hint for the current module (right column, bottom lines)
+static const char* talk_module_action(const TalkModule& module)
+{
+    switch (module.type) {
+        case TalkModuleType::WIRES: return "0:CUT";
+        case TalkModuleType::COUNT: break;
+    }
+    return "0:ENTER";
+}
+
+static void draw_talk(uint32_t now_ms)
+{
+    char line[24];
+    display.set_font(too_simple);
+    const uint8_t line_height = display.get_font_height();
+    const bool strikes = talk.mode == TALK_MODE_STRIKES;
+
+    switch (talk.phase) {
+        case TalkPhase::IDLE:
+            break;
+
+        case TalkPhase::PLAYING:
+        {
+            const TalkModule& module = talk.modules[talk.current];
+            talk_draw_module(module, now_ms, talk.next_module_ms == 0);
+
+            // Right column
+            const uint8_t x = 85;
+            display.set_cursor(x, 0);
+            display.print("MODULE");
+            snprintf(line, sizeof(line), "%d/%d", talk.current + 1, talk.module_count);
+            display.set_cursor(x, line_height);
+            display.print(line);
+
+            display.set_cursor(x, 2 * line_height);
+            if (strikes) {
+                display.print("LEFT");
+                format_minutes_seconds(line, sizeof(line), talk_remaining_ms(now_ms) + 999u);
+            } else {
+                display.print("TIME");
+                format_minutes_seconds(line, sizeof(line), talk_trial_time_ms(now_ms));
+            }
+            display.set_cursor(x, 3 * line_height);
+            display.print(line);
+
+            display.set_cursor(x, 4 * line_height);
+            if (strikes) {
+                display.print("STRIKES");
+                for (uint8_t i = 0; i < TALK_STRIKES; i++) {
+                    line[2 * i] = i < talk.mistakes ? 'X' : '-';
+                    line[2 * i + 1] = ' ';
+                }
+                line[2 * TALK_STRIKES - 1] = '\0';
+            } else {
+                display.print("MISTAKES");
+                snprintf(line, sizeof(line), "%d", talk.mistakes);
+            }
+            display.set_cursor(x, 5 * line_height);
+            display.print(line);
+
+            // Flashing message; a wrong try in TIME TRIAL shows the penalty
+            if (talk.message && now_ms < talk.message_until_ms &&
+                (now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
+                display.set_cursor(x, 6 * line_height);
+                if (!strikes && strcmp(talk.message, "WRONG!") == 0) {
+                    snprintf(line, sizeof(line), "+%lus", (unsigned long) (TALK_PENALTY_MS / 1000u));
+                    display.print(line);
+                } else {
+                    display.print(talk.message);
+                }
+            }
+
+            display.set_cursor(x, 7 * line_height);
+            display.print("STAR: UP"); // The font's * is only 1 px wide
+            display.set_cursor(x, 8 * line_height);
+            display.print("#:DOWN");
+            display.set_cursor(x, 9 * line_height);
+            display.print(talk_module_action(module));
+            break;
+        }
+
+        case TalkPhase::DEFUSED:
+        case TalkPhase::EXPLODED:
+        {
+            const bool defused = talk.phase == TalkPhase::DEFUSED;
+            display.set_cursor(0, 0);
+            display.print(defused ? "BOMB DEFUSED!" : "BOOM! BOMB EXPLODED");
+            uint8_t row = 2;
+            if (!defused && strikes) {
+                display.set_cursor(0, row++ * line_height);
+                display.print(talk.mistakes >= TALK_STRIKES ? "3 STRIKES" : "OUT OF TIME");
+            }
+            snprintf(line, sizeof(line), "MODULES: %d/%d", talk.current + (defused ? 1 : 0), talk.module_count);
+            display.set_cursor(0, row++ * line_height);
+            display.print(line);
+            snprintf(line, sizeof(line), strikes ? "STRIKES: %d/%d" : "MISTAKES: %d", talk.mistakes, TALK_STRIKES);
+            display.set_cursor(0, row++ * line_height);
+            display.print(line);
+            if (strikes) {
+                format_minutes_tenths(line, sizeof(line), talk_remaining_ms(now_ms));
+                display.set_cursor(0, row++ * line_height);
+                display.print("TIME LEFT: ");
+                display.print(line);
+            } else {
+                snprintf(line, sizeof(line), "PENALTY: +%lus", (unsigned long) (talk.mistakes * TALK_PENALTY_MS / 1000u));
+                display.set_cursor(0, row++ * line_height);
+                display.print(line);
+                format_minutes_tenths(line, sizeof(line), talk_trial_time_ms(now_ms));
+                display.set_cursor(0, row++ * line_height);
+                display.print("TOTAL TIME: ");
+                display.print(line);
+            }
+            display.set_cursor(0, 9 * line_height);
+            display.print("ENTER: MENU");
+            break;
+        }
+    }
+
+    display.set_font(press_start_2p);
+}
+
+// LED bar indicator: bar_count LEDs from LED 0 in green; the rest are off
+static void render_talk_leds()
+{
+    const uint32_t color = hsv_to_grb((uint16_t) (TALK_BAR_HUE_DEG * HUE_FACTOR), 255, TALK_BAR_BRIGHTNESS);
+    for (uint32_t pixel_index = 0; pixel_index < NUM_LEDS; pixel_index++) {
+        put_pixel(pixel_index < talk.bar_count ? color : 0u);
+    }
+}
+
+// Bomb beep: countdown_remaining_ms to pass to update_buzzer for the TTT_BOMB pattern
+static uint32_t talk_beep_countdown_ms(uint32_t now_ms)
+{
+    // TIME TRIAL: a fixed period (the TTT pattern's period is time left / TTT_BEEP_PERIOD_DIVISOR)
+    return talk.mode == TALK_MODE_STRIKES ? talk_remaining_ms(now_ms)
+                                          : TALK_TRIAL_BEEP_PERIOD_MS * TTT_BEEP_PERIOD_DIVISOR;
+}
+
+static void update_talk_sound(uint32_t now_ms, bool in_menu)
+{
+    safe_sound_style = false;
+    // Every sound (beeps, WRONG, DONE, explosion) is VOLUME as an AUTO sound level, capped for the defuser's ears
+    buzzer_level_override = in_menu ? 0 : std::min<uint32_t>(configured_beeper_volume_percent, EAR_SAFE_SOUND_LEVEL_MAX);
+
+    if (in_menu) {
+        talk.pending_sound = BeepPattern::NONE;
+        stop_buzzer();
+        return;
+    }
+
+    if (talk.pending_sound != BeepPattern::NONE) {
+        play_beep_pattern_once(talk.pending_sound, now_ms);
+        talk.pending_sound = BeepPattern::NONE;
+        return;
+    }
+
+    switch (talk.phase) {
+        case TalkPhase::PLAYING:
+            if (buzzer.pattern == BeepPattern::DEFUSED || buzzer.pattern == BeepPattern::SAFE_WRONG) {
+                return; // Let it finish
+            }
+            start_beep_pattern(BeepPattern::TTT_BOMB, now_ms);
+            break;
+        case TalkPhase::DEFUSED:
+        case TalkPhase::EXPLODED:
+            if (!talk.end_sound_played) {
+                play_beep_pattern_once(talk.phase == TalkPhase::DEFUSED ? BeepPattern::DEFUSED : BeepPattern::GAME_OVER, now_ms);
+                talk.end_sound_played = true;
+            }
+            break;
+        case TalkPhase::IDLE:
+            stop_buzzer();
+            break;
     }
 }
 
@@ -3058,9 +3879,14 @@ int main() {
         At end of round, the winning team colours will flash.
         */
         indicator_follows_beeper = !menu_active;
+        // TALK & DEFUSE: the green LED is a bomb indicator and shows nothing else during the game
+        indicator_override = !menu_active && active_mode == GameMode::TALK && talk.phase != TalkPhase::IDLE;
+        indicator_override_on = talk.indicator_lit;
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         update_indicator_extra(now_ms, menu_active);
-        if (active_mode == GameMode::BOMB) {
+        if (active_mode == GameMode::TALK) {
+            update_buzzer(now_ms, talk_beep_countdown_ms(now_ms), 0);
+        } else if (active_mode == GameMode::BOMB) {
             update_buzzer(now_ms, bomb_remaining_ms(now_ms), bomb.bomb_time_ms);
         } else if (active_mode == GameMode::SAFE) {
             update_buzzer(now_ms, safe_feedback_distance(), SAFE_DETECT_RANGE);
@@ -3128,8 +3954,10 @@ int main() {
             (bomb.phase == BombPhase::ARMING || bomb.phase == BombPhase::ARMED);
         const bool safe_game = active_mode == GameMode::SAFE && safe.phase != SafePhase::IDLE; // 0 tries a number; only Enter leaves
         const bool combo_game = active_mode == GameMode::COMBO && bomb.phase == BombPhase::ARMED; // 0 tries / types
+        const bool talk_game = active_mode == GameMode::TALK && talk.phase != TalkPhase::IDLE; // 0 cuts; only Enter leaves the end screen
+        const bool talk_playing = active_mode == GameMode::TALK && talk.phase == TalkPhase::PLAYING;
         const bool numpad_digits_in_use = (menu_active && numpad_test_active) ||
-                                          (!menu_active && (bomb_code_entry || safe_game || combo_game));
+                                          (!menu_active && (bomb_code_entry || safe_game || combo_game || talk_game));
         const uint16_t zero_bit = numpad_key_bit('0');
         if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
             btn_pressed[BUTTON_ENTER] = 1;
@@ -3145,8 +3973,11 @@ int main() {
             enter_bootloader();
         }
 
+        // TALK & DEFUSE: Enter goes to the module (as 'E') while the bomb is live
+        const bool talk_enter = !menu_active && talk_playing && btn_pressed[BUTTON_ENTER];
+
         // Enter is ignored while the bomb is armed: leaving to the menu would lose the bomb screen
-        if (btn_pressed[BUTTON_ENTER] && !bomb_armed) {
+        if (btn_pressed[BUTTON_ENTER] && !bomb_armed && !talk_playing) {
             if (!menu_active) {
                 // Return to the menu the game was started from, with START GAME selected
                 menu_active = true;
@@ -3189,6 +4020,13 @@ int main() {
             game = KothGame{};
             start_combo_game(now_ms);
         }
+        if (talk_start_requested) {
+            talk_start_requested = false;
+            game = KothGame{};
+            bomb = BombGame{};
+            safe = SafeGame{};
+            start_talk_game(now_ms);
+        }
 
         update_koth_game(now_ms, dt_ms, btn_active[BUTTON_BLUE], btn_active[BUTTON_RED]);
 
@@ -3203,11 +4041,16 @@ int main() {
         if (!menu_active && active_mode == GameMode::COMBO) {
             update_combo(now_ms, numpad_key);
         }
+        if (!menu_active && active_mode == GameMode::TALK) {
+            update_talk(now_ms, numpad_key != 0 ? numpad_key : (talk_enter ? 'E' : 0));
+        }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {
                 draw_bomb(now_ms);
             } else if (active_mode == GameMode::SAFE) {
                 draw_safe(now_ms);
+            } else if (active_mode == GameMode::TALK) {
+                draw_talk(now_ms);
             } else if (active_mode == GameMode::COMBO) {
                 if (combo_stage == ComboStage::SAFE) {
                     draw_safe(now_ms);
@@ -3266,6 +4109,8 @@ int main() {
         } else if (!menu_active && (active_mode == GameMode::SAFE ||
                                     (active_mode == GameMode::COMBO && combo_stage == ComboStage::SAFE))) {
             render_safe_leds(now_ms);
+        } else if (!menu_active && active_mode == GameMode::TALK) {
+            render_talk_leds();
         } else {
             render_rope(blue_team_color,
                         red_team_color,
@@ -3311,6 +4156,8 @@ int main() {
             update_safe_sound(now_ms, menu_active);
         } else if (active_mode == GameMode::COMBO) {
             update_combo_sound(now_ms, menu_active);
+        } else if (active_mode == GameMode::TALK) {
+            update_talk_sound(now_ms, menu_active);
         } else if((blue_capping && (!game.blue_leading && overtime_active))){
             start_beep_pattern(BeepPattern::DOUBLE_ONE_HZ,now_ms);
         } else if((red_capping && (!game.red_leading && overtime_active))){
@@ -3344,14 +4191,18 @@ int main() {
             round_status = "tie";
         }
         
-        printf("B:%lu R:%lu blue:%d red:%d boot:%d round:%s pattern_speed:%f\r",
-               (unsigned long) game.blue_time_ms,
-               (unsigned long) game.red_time_ms,
-               btn_active[BUTTON_BLUE],
-               btn_active[BUTTON_RED],
-               btn_state[BUTTON_BOOT],
-               round_status,
-                pattern_speed);
+        static uint32_t koth_status_last_ms = 0;
+        if (DEBUG_KOTH_STATUS && active_mode == GameMode::KOTH && now_ms - koth_status_last_ms >= 1000u) {
+            koth_status_last_ms = now_ms;
+            printf("B:%lu R:%lu blue:%d red:%d boot:%d round:%s pattern_speed:%f\n",
+                   (unsigned long) game.blue_time_ms,
+                   (unsigned long) game.red_time_ms,
+                   btn_active[BUTTON_BLUE],
+                   btn_active[BUTTON_RED],
+                   btn_state[BUTTON_BOOT],
+                   round_status,
+                   pattern_speed);
+        }
         display.render();
         sleep_ms(10); // Need sleep to show leds
     }

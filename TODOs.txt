@@ -33,10 +33,11 @@ Gamemodes:
         [x] Press * to restart code input
     [x] Use similar overtime from koth beeping tones that get faster as bomb is about to explode
     [x] For now do not use LEDS for this gamemode
+    [] The start of the beeping should be max volume however after about 10 seconds, lets reduce that to 21% volume (keep the same HIGH TONE) for ear safe levels for the person who would be defusing.
 
 
 [x] Create a more expandable menu system
-    [] For example
+    For example
     Top layer menu
     - Choose game mode
         - Gamemode
@@ -69,6 +70,78 @@ Gamemodes:
     For the dial, have a circle and rotate the needle.
     This is using the pot for playing, so we must think about the restricted movement of only 270deg
 
+[] Talk and Defuse. (Think of the video game Keep talking and Nobody Explodes).
+    A game mode where 1 player is defusing the bomb and other people (experts) have the manual which explains how to defuse it. The defuser cannot look at the manual and the experts cannot look at the bomb. Communication between the experts and the defuser is critical.
+    The modules will be solved one at a time. The bomb indictors will be randomized for each bomb game.
+
+    For this special XMAS event at work, we will not use a 3 strike system and simply penalize with time for any mistakes. For this time trial, the beeping of the bomb should be 1 beep per 3 seconds always. In 3 Strikes mode, beeping will follow normal TTT beep frequency
+
+    We will use the smaller too_simple.h font to allow space for control info.
+
+    Menu Items:
+    Start Talking!
+    Modes
+        Time Trial (default for now)
+        3 Strikes
+    Time (for 3 Strikes mode only)
+        30-600 seconds
+    Modules
+        EACH (default. this is one of each available module)
+        1-10 (randomized from available modules)
+
+    Screen layout TO BE DETERMINED
+    
+    Can do similar to safe pick, with info on right.
+    Example below
+        Module
+        1/3
+        Time Taken
+        XX:YY
+        *: UP
+        #: DOWN
+        0: Cut/Enter (based on module)
+
+    Left side:
+    Module Graphics.
+    
+    Bomb Indictors.
+    These are things on the physical device that will determine how to defuse the bomb based on what the defuser sees in the modules.
+    - Green LED Indicator
+        This will be randomly lit or unlit during an entire bomb game. Do not use this LED for anything else (like numpad presses)
+    - 16 ADDRESSABLE LED BAR (same pinout as LED BAR) on Back of unit
+        A random number will be chosen from 1-16 for the duration of the bomb game mode. This bar should light the number of leds in alternating blue and red.
+
+    Modules
+    A bomb game will consists of several modules. A module represents a single screen that needs to be solved before moving on to the next.
+
+    Module Wires
+        3-6 Horizontal wires can appear. There should be enough space to display them on in the module graphics area. A blinking box around the wire shows which one is being selected. Normal up and down plus 0 keys will be used to control which wire to CUT.
+        Types of wires:
+            Line (Solid)
+            Dashed
+            Line with Star Symbol on left
+            Line with Square Symbol on left
+            Line with Circle symbol on left
+
+        Rules:
+        - A wire module can have 3-6 wires.
+        - Only the one correct wire needs to be cut to disarm the module
+        - Wire ordering begins with the first on the top.
+        See specific rules in MANUAL.md
+
+    Modules Button
+        To be determined
+
+    Modules Bomb Code Defusal
+        To be determined
+
+    End Screen:
+        - "BOMB DEFUSED!" or "BOOM! BOMB EXPLODED"
+        - Mistake counter
+        - Time penalty from mistakes
+        - Total Time taken (including penalties)
+        - Press Enter to exit. 0 key should not exit.
+
 
 [x] Added debug info back into screen during gameplay
 [x] Change Round start countdown to RED and flash it GREEN when timer to start reaches 0. The led countdown should also do chunks in 1 second increments instead of analog
@@ -90,7 +163,8 @@ System Settings
     [x] Option to turn off beeper for testing
 
 
-
+Pico-oled
+[] Add in circle draw function to repo
 
 Refactoring to do
 [x] Have a game state machine instead of state flags.
