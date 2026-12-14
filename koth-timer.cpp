@@ -152,10 +152,10 @@ extern "C" {
 #define TTT_DEFUSE_LENGTH_MIN BOMB_CODE_LENGTH_MIN // Defuse code length at the shortest bomb time (CODE LEN is used at the longest)
 #define TTT_BEEP_PERIOD_DIVISOR 30 // Beep period = seconds left / 30 (from the TTT C4)
 // Safe picking
-#define SAFE_DIAL_MAX 199           // Dial numbers 0-199 across the pot's 270 deg
-#define SAFE_TOLERANCE 1            // Within this many numbers of the target counts as on it
-#define SAFE_DETECT_RANGE 50        // Feedback starts within this many numbers of the target
-#define SAFE_MIN_TARGET_GAP 40      // Each new target is at least this far from the last
+#define SAFE_DIAL_MAX 539           // Dial numbers 0-539 across the pot's 270 deg (2 per degree)
+#define SAFE_TOLERANCE 6            // Within this many numbers of the target counts as on it
+#define SAFE_DETECT_RANGE 135       // Feedback starts within this many numbers of the target
+#define SAFE_MIN_TARGET_GAP 108     // Each new target is at least this far from the last
 #define SAFE_BEEP_VOLUME_PERCENT 2  // All safe pick sounds use the LOW tone at this volume
 #define SAFE_WRONG_PENALTY_MS 5000  // After a wrong try, no trying again for this long
 #define SAFE_WAIT_FLASH_MS 250      // "WAIT" flash interval during the penalty
@@ -172,7 +172,7 @@ extern "C" {
 #define SAFE_LED_BRIGHTNESS 80
 #define SAFE_HUE_FAR_DEG 60         // LED hue (yellow) at SAFE_HUE_RANGE or more from the target
 #define SAFE_HUE_NEAR_DEG 240       // LED hue (blue) within the tolerance
-#define SAFE_HUE_RANGE 10           // Hue shifts over this many numbers outside the tolerance
+#define SAFE_HUE_RANGE 27           // Hue shifts over this many numbers outside the tolerance
 #define SAFE_HINT_FLASH_MS 500   // "SPIN" / "KNOB" alternate at this interval
 #define TTT_BEEP_ON_MS 100         // Beep length, shortened to half the period when beeps get faster than that
 
@@ -2327,7 +2327,7 @@ static void draw_bomb(uint32_t now_ms)
                 } else {
                     display.print("BOMB ARMED\n\r");
                 }
-                display.print("CODE:\n\r");
+                display.print("DEFUSE CODE:\n\r");
             }
             if (!(arming && bomb.ttt)) {
                 print_wrapped(bomb.code);
@@ -2652,14 +2652,14 @@ static void draw_safe(uint32_t now_ms)
 
         case SafePhase::PICKING:
         {
-            // Dial: circle with ticks every 10 numbers; the 270 deg sweep matches the knob, gap at the bottom
+            // Dial: circle with ticks every 60 numbers; the 270 deg sweep matches the knob, gap at the bottom
             const int16_t center_x = 30;
             const int16_t center_y = 31;
             draw_circle(center_x, center_y, 30);
             draw_circle(center_x, center_y, 2);
             safe_dial.set_position(center_x, center_y);
             safe_dial.set_scale(0, SAFE_DIAL_MAX, 135, 405);
-            safe_dial.set_markers(10, 27, 4, 0);
+            safe_dial.set_markers(9, 27, 4, 0);
             safe_dial.set_value((float) safe.dial);
             safe_dial.draw();
 
@@ -2966,6 +2966,27 @@ int main() {
     gpio_put(INDICATOR_LED_PIN, 0);
 
     numpad_init();
+
+    // Hidden: hold 0 at power-on to start with the volume at its minimum (for testing).
+    // Two extra indicator blinks confirm it.
+    {
+        const uint16_t zero_bit = numpad_key_bit('0');
+        const uint16_t first = numpad_read_raw();
+        sleep_ms(NUMPAD_DEBOUNCE_MS);
+        const uint16_t second = numpad_read_raw();
+        if ((first & second & zero_bit) != 0) {
+            configured_beeper_volume_percent = BEEPER_VOLUME_MIN_PERCENT;
+            numpad_held = second;     // So the held 0 doesn't count as a press once the loop starts
+            numpad_raw_last = second;
+            printf("0 held at power-on: volume set to %d%%\n", BEEPER_VOLUME_MIN_PERCENT);
+            for (int blink = 0; blink < 2; blink++) {
+                sleep_ms(INDICATOR_BOOT_BLINK_MS);
+                gpio_put(INDICATOR_LED_PIN, 1);
+                sleep_ms(INDICATOR_BOOT_BLINK_MS);
+                gpio_put(INDICATOR_LED_PIN, 0);
+            }
+        }
+    }
 
     adc_init();
     adc_gpio_init(THROTTLE_ADC_GPIO);
