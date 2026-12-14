@@ -187,6 +187,8 @@ extern "C" {
 #define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
 #define TALK_BUTTON_TAP_MS 500       // Button released before this = a tap; held longer = a hold (circles light up)
 #define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read the same this long before a press or release counts
+#define TALK_CODE_LENGTH 4           // Code module: digits in the code
+#define TALK_CODE_WRONG_MS 1000      // Code module: how long a wrong code shows before the input clears
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -3015,6 +3017,7 @@ enum class TalkModuleType
 {
     WIRES,
     BUTTON,
+    CODE,
     COUNT
 };
 
@@ -3078,11 +3081,24 @@ struct ButtonModule
     uint8_t lit = 0;           // Circles lit during a hold (0 until it becomes a hold)
 };
 
+// Code module: a code is shown; the code to type is it changed by every rule that applies, in order
+#define CODE_RULES 5
+struct CodeModule
+{
+    char shown[TALK_CODE_LENGTH + 1] = {};
+    char answer[TALK_CODE_LENGTH + 1] = {};
+    char input[TALK_CODE_LENGTH + 1] = {};
+    uint8_t input_length = 0;
+    bool wrong = false;             // A wrong code is showing; keys are ignored until it clears
+    uint32_t wrong_until_ms = 0;    // Set by code_update when a wrong code is first seen
+};
+
 struct TalkModule
 {
     TalkModuleType type = TalkModuleType::WIRES;
     WiresModule wires;
     ButtonModule button;
+    CodeModule code;
 };
 
 struct TalkGame
@@ -3305,6 +3321,80 @@ static void generate_button(ButtonModule& m, bool green_lit, uint8_t bar_count)
     m.hold_needed = button_solve(m.text, green_lit, bar_count, &m.rule);
 }
 
+// The manual's code rules: every rule that applies changes the current code, in order.
+// after[r] gets the code after rule r+1; applies[r] whether it applied; changed[r] whether it changed
+// anything. Keep in step with code_rule_text and MANUAL.md.
+static void code_solve(const char* shown, bool green_lit, uint8_t bar_count, char* answer,
+                       char after[CODE_RULES][TALK_CODE_LENGTH + 1] = nullptr,
+                       bool* applies = nullptr, bool* changed = nullptr)
+{
+    const bool bar_odd = bar_count % 2u == 1u;
+    const bool rule_applies[CODE_RULES] = {
+        green_lit,                    // 1: add 1 to the first digit (9 -> 0)
+        bar_count > TALK_BAR_HIGH,    // 2: every 0 becomes 8
+        !bar_odd,                     // 3: every 2 becomes 1
+        !green_lit,                   // 4: swap the first and last digits
+        bar_odd,                      // 5: the last digit becomes 2
+    };
+    char code[TALK_CODE_LENGTH + 1];
+    memcpy(code, shown, sizeof(code));
+    const uint8_t last = TALK_CODE_LENGTH - 1;
+
+    for (uint8_t r = 0; r < CODE_RULES; r++) {
+        char before[TALK_CODE_LENGTH + 1];
+        memcpy(before, code, sizeof(code));
+        if (rule_applies[r]) {
+            switch (r) {
+                case 0: code[0] = code[0] == '9' ? '0' : (char) (code[0] + 1); break;
+                case 1: for (uint8_t i = 0; i < TALK_CODE_LENGTH; i++) { if (code[i] == '0') code[i] = '8'; } break;
+                case 2: for (uint8_t i = 0; i < TALK_CODE_LENGTH; i++) { if (code[i] == '2') code[i] = '1'; } break;
+                case 3: std::swap(code[0], code[last]); break;
+                case 4: code[last] = '2'; break;
+            }
+        }
+        if (after)   { memcpy(after[r], code, sizeof(code)); }
+        if (applies) { applies[r] = rule_applies[r]; }
+        if (changed) { changed[r] = memcmp(before, code, TALK_CODE_LENGTH) != 0; }
+    }
+    memcpy(answer, code, TALK_CODE_LENGTH + 1);
+}
+
+static const char* const code_rule_text[CODE_RULES] = {
+    "green LED lit: add 1 to the first digit",
+    "more than 8 LEDs lit: every 0 becomes 8",
+    "LED bar even: every 2 becomes 1",
+    "green LED unlit: swap the first and last digits",
+    "LED bar odd: the last digit becomes 2",
+};
+
+// Random code where every rule that applies changes something and the answer differs from the shown
+// code, so the experts can't skip a step. With the green LED lit, some codes start with 9 so rule 1
+// feeds rule 2 (9 -> 0 -> 8) when that applies.
+static void generate_code(CodeModule& m, bool green_lit, uint8_t bar_count)
+{
+    m = CodeModule{};
+    const bool want_nine = green_lit && rand() % 3 == 0;
+    for (uint16_t attempt = 0; attempt < TALK_GENERATE_ATTEMPTS; attempt++) {
+        for (uint8_t i = 0; i < TALK_CODE_LENGTH; i++) {
+            m.shown[i] = (char) ('0' + rand() % 10);
+        }
+        if (want_nine && attempt < TALK_GENERATE_ATTEMPTS / 2) {
+            m.shown[0] = '9';
+        }
+        m.shown[TALK_CODE_LENGTH] = '\0';
+        bool applies[CODE_RULES];
+        bool changed[CODE_RULES];
+        code_solve(m.shown, green_lit, bar_count, m.answer, nullptr, applies, changed);
+        bool all_bite = true;
+        for (uint8_t r = 0; r < CODE_RULES; r++) {
+            all_bite = all_bite && (!applies[r] || changed[r]);
+        }
+        if (all_bite && strcmp(m.shown, m.answer) != 0) {
+            return;
+        }
+    }
+}
+
 static void talk_generate_module(TalkModule& module, TalkModuleType type)
 {
     module = TalkModule{};
@@ -3315,6 +3405,9 @@ static void talk_generate_module(TalkModule& module, TalkModuleType type)
             break;
         case TalkModuleType::BUTTON:
             generate_button(module.button, talk.indicator_lit, talk.bar_count);
+            break;
+        case TalkModuleType::CODE:
+            generate_code(module.code, talk.indicator_lit, talk.bar_count);
             break;
         case TalkModuleType::COUNT:
             break;
@@ -3377,6 +3470,26 @@ static void talk_log_module(uint32_t now_ms)
                    talk.bar_count % 2u ? "odd" : "even", talk.bar_count > TALK_BAR_HIGH ? ">" : "<=");
             printf("[TALK]   rule %d: %s -> %s\n", m.rule, button_rule_text[m.rule - 1],
                    m.hold_needed ? "HOLD" : "TAP");
+            break;
+        }
+        case TalkModuleType::CODE:
+        {
+            const CodeModule& m = module.code;
+            talk_log(now_ms, "Module %d/%d CODE %s", talk.current + 1, talk.module_count, m.shown);
+            printf("[TALK]   green LED %s, bar %d (%s, %s 8)\n", talk.indicator_lit ? "lit" : "unlit", talk.bar_count,
+                   talk.bar_count % 2u ? "odd" : "even", talk.bar_count > TALK_BAR_HIGH ? ">" : "<=");
+            char answer[TALK_CODE_LENGTH + 1];
+            char after[CODE_RULES][TALK_CODE_LENGTH + 1];
+            bool applies[CODE_RULES];
+            code_solve(m.shown, talk.indicator_lit, talk.bar_count, answer, after, applies, nullptr);
+            for (uint8_t r = 0; r < CODE_RULES; r++) {
+                if (applies[r]) {
+                    printf("[TALK]   rule %d: %s -> %s\n", r + 1, code_rule_text[r], after[r]);
+                } else {
+                    printf("[TALK]   rule %d: (skip) %s\n", r + 1, code_rule_text[r]);
+                }
+            }
+            printf("[TALK]   -> TYPE %s\n", m.answer);
             break;
         }
         case TalkModuleType::COUNT:
@@ -3515,6 +3628,20 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             }
             break;
         }
+        case TalkModuleType::CODE:
+        {
+            const CodeModule& m = module.code;
+            if (result == TalkKeyResult::SOLVED) {
+                talk_log(now_ms, "entered %s: CORRECT", m.input);
+            } else if (result == TalkKeyResult::MISTAKE) {
+                talk_log(now_ms, "entered %s, needed %s: WRONG", m.input, m.answer);
+            } else if (key == '*') {
+                talk_log(now_ms, "input cleared");
+            } else if (key >= '0' && key <= '9') {
+                talk_log(now_ms, "typed %c (input %s)", key, m.input);
+            }
+            break;
+        }
         case TalkModuleType::BUTTON: // Logged by button_update
         case TalkModuleType::COUNT:
             break;
@@ -3543,10 +3670,49 @@ static TalkKeyResult wires_key(WiresModule& m, char key)
 }
 
 // key: numpad key, or 'E' for Enter
+static TalkKeyResult code_key(CodeModule& m, char key)
+{
+    if (m.wrong) {
+        return TalkKeyResult::NONE; // Wrong code showing; code_update clears it
+    }
+    if (key == '*') {
+        m.input_length = 0;
+        m.input[0] = '\0';
+    } else if (key >= '0' && key <= '9' && m.input_length < TALK_CODE_LENGTH) {
+        m.input[m.input_length++] = key;
+        m.input[m.input_length] = '\0';
+        if (m.input_length == TALK_CODE_LENGTH) {
+            if (strcmp(m.input, m.answer) == 0) {
+                return TalkKeyResult::SOLVED;
+            }
+            m.wrong = true;
+            return TalkKeyResult::MISTAKE;
+        }
+    }
+    return TalkKeyResult::NONE;
+}
+
+// Clears a wrong code after TALK_CODE_WRONG_MS
+static void code_update(CodeModule& m, uint32_t now_ms)
+{
+    if (!m.wrong) {
+        return;
+    }
+    if (m.wrong_until_ms == 0) {
+        m.wrong_until_ms = now_ms + TALK_CODE_WRONG_MS;
+    } else if ((int32_t) (now_ms - m.wrong_until_ms) >= 0) {
+        m.wrong = false;
+        m.wrong_until_ms = 0;
+        m.input_length = 0;
+        m.input[0] = '\0';
+    }
+}
+
 static TalkKeyResult talk_module_key(TalkModule& module, char key)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: return wires_key(module.wires, key);
+        case TalkModuleType::CODE: return code_key(module.code, key);
         case TalkModuleType::BUTTON: break; // Uses the held state (button_update) instead
         case TalkModuleType::COUNT: break;
     }
@@ -3636,6 +3802,7 @@ static TalkKeyResult talk_module_update(TalkModule& module, uint32_t now_ms, boo
 {
     switch (module.type) {
         case TalkModuleType::BUTTON: return button_update(module.button, now_ms, button_down);
+        case TalkModuleType::CODE: code_update(module.code, now_ms); break;
         case TalkModuleType::WIRES: break;
         case TalkModuleType::COUNT: break;
     }
@@ -3800,11 +3967,47 @@ static void draw_button(const ButtonModule& m)
     }
 }
 
+// Spaced digits in the large font, with _ for digits not typed yet
+static void print_code_digits(const char* digits, uint8_t x, uint8_t y)
+{
+    char spaced[2 * TALK_CODE_LENGTH];
+    const size_t length = strlen(digits);
+    for (uint8_t i = 0; i < TALK_CODE_LENGTH; i++) {
+        spaced[2 * i] = i < length ? digits[i] : '_';
+        spaced[2 * i + 1] = ' ';
+    }
+    spaced[2 * TALK_CODE_LENGTH - 1] = '\0';
+    display.set_font(press_start_2p);
+    display.set_cursor(x, y);
+    display.print(spaced);
+    display.set_font(too_simple);
+}
+
+// Shown code at the top, the typed input below (like the Bomb Defuse screen)
+static void draw_code(const CodeModule& m, uint32_t now_ms)
+{
+    display.set_cursor(4, 2);
+    display.print("CODE");
+    print_code_digits(m.shown, 12, 11);
+    display.draw_box(4, 8, 77, 21);
+
+    display.set_cursor(4, 30);
+    if (m.wrong) {
+        if ((now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
+            display.print("WRONG CODE");
+        }
+    } else {
+        display.print("INPUT");
+    }
+    print_code_digits(m.input, 12, 39);
+}
+
 static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool show_selection)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: draw_wires(module.wires, now_ms, show_selection); break;
         case TalkModuleType::BUTTON: draw_button(module.button); break;
+        case TalkModuleType::CODE: draw_code(module.code, now_ms); break;
         case TalkModuleType::COUNT: break;
     }
 }
@@ -3815,6 +4018,7 @@ static const char* talk_module_action(const TalkModule& module)
     switch (module.type) {
         case TalkModuleType::WIRES: return "0:CUT";
         case TalkModuleType::BUTTON: return "0:PRESS";
+        case TalkModuleType::CODE: return "0-9: TYPE";
         case TalkModuleType::COUNT: break;
     }
     return "0:ENTER";
@@ -3886,6 +4090,9 @@ static void draw_talk(uint32_t now_ms)
             } else if (module.type == TalkModuleType::BUTTON) {
                 display.set_cursor(x, 8 * line_height);
                 display.print("E: PRESS"); // Enter works as the button too
+            } else if (module.type == TalkModuleType::CODE) {
+                display.set_cursor(x, 8 * line_height);
+                display.print("STAR: CLR");
             }
             display.set_cursor(x, 9 * line_height);
             display.print(talk_module_action(module));

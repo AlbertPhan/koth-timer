@@ -8,8 +8,10 @@ The bomb has one or more **modules**, shown one at a time. Solve each module to 
 
 Some rules depend on the bomb itself. Ask the defuser about these; they stay the same for the whole bomb.
 
-- **Green LED**: on the bomb, either lit or unlit.
+- **LAMP**: the single green light on the bomb, either lit or unlit. (Not part of the LED bar.)
 - **LED bar**: on the back of the bomb, a row of blue LEDs. Count the lit LEDs (1 to 16).
+
+<div style="page-break-before: always; break-before: page;"></div>
 
 ## Module: Wires
 
@@ -53,6 +55,8 @@ Count the wires, then use the matching list. Go down the rules in order and foll
 3. Otherwise, if there are no dashed wires and an even number of LEDs is lit on the LED bar, cut the last wire.
 4. Otherwise, cut the fourth wire.
 
+<div style="page-break-before: always; break-before: page;"></div>
+
 ## Module: Button
 
 The bomb shows one big round button with a word on it, and 4 small circles on its right. The defuser presses the button with **0** or **Enter**.
@@ -65,9 +69,9 @@ Go down the rules in order and follow the **first** one that is true.
 1. If the button says **HOLD**, press and immediately release the button.
 2. If the button says **ABORT** and an even number of LEDs is lit on the LED bar, press and immediately release the button.
 3. If the button says **ABORT**, hold the button and refer to "Releasing a Held Button".
-4. If the button says **EXPLODE** and the green LED is lit, press and immediately release the button.
-5. If the button says **TAP** and the green LED is lit, press and immediately release the button.
-6. If the green LED is unlit and more than 8 LEDs are lit on the LED bar, press and immediately release the button.
+4. If the button says **EXPLODE** and the LAMP is lit, press and immediately release the button.
+5. If the button says **TAP** and the LAMP is lit, press and immediately release the button.
+6. If the LAMP is unlit and more than 8 LEDs are lit on the LED bar, press and immediately release the button.
 7. If the button says **DETONATE** and an odd number of LEDs is lit on the LED bar, press and immediately release the button.
 8. Otherwise, hold the button and refer to "Releasing a Held Button".
 
@@ -81,3 +85,30 @@ While the button is held, some of the 4 circles light up. Count the lit circles 
 | 2 | 1 |
 | 3 | 5 |
 | 4 | 2 |
+
+<div style="page-break-before: always; break-before: page;"></div>
+
+## Module: Code
+
+The bomb shows a 4-digit code. Change it with the rules below, then have the defuser type the result. `*` clears their typing.
+
+**Go through ALL five rules, top to bottom.** Do every rule that applies, each one to the code you have so far.
+
+1. LAMP **lit**: add 1 to the first digit (9 becomes 0).
+2. **More than 8** LEDs lit: change every 0 to 8.
+3. **Even** number of LEDs lit: change every 2 to 1.
+4. LAMP **unlit**: swap the first and last digits.
+5. **Odd** number of LEDs lit: change the last digit to 2.
+
+**Example:** code **9205**, LAMP lit, 10 LEDs lit on the LED bar.
+
+| Rule | Applies? | Code |
+|---|---|---|
+| Start | | 9205 |
+| 1. LAMP lit: first digit + 1 | yes | **0**205 |
+| 2. More than 8 LEDs: 0s become 8s | yes | **8**2**8**5 |
+| 3. Even: 2s become 1s | yes | 8**1**85 |
+| 4. LAMP unlit: swap first and last | no | 8185 |
+| 5. Odd: last digit becomes 2 | no | 8185 |
+
+Type **8185**.
