@@ -1,0 +1,78 @@
+# KOTH Timer
+
+Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It runs a King of the Hill timer and several objective games (bomb defusal, safe cracking), using an OLED screen, an LED rope pole, a buzzer, an indictor led, a numpad, and a knob (potentiometer). There is also a power bank thrown inside the enclosure which is wired to a power switch and usb port, allowing charging and programming.
+
+## Hardware
+
+| Part | Pin(s) | Notes |
+|---|---|---|
+| Raspberry Pi Pico (RP2040) | | |
+| SSD1309 OLED, 128x64, I2C | GP4 (SDA), GP5 (SCL) | Address `0x3C` - SSD1306 OLEDs also supported |
+| WS2812 LED rope | GP3 | 70 LEDs used (`NUM_LEDS`) - Black PCB 1M 144leds/m IP65 (with silicone coating for protection)|
+| Generic 4x3 matrix numpad (7pins)| Rows GP15, GP16, GP18, GP19; Cols GP20, GP21, GP22 | No diodes needed |
+| Potentiometer (knob) | GP26 / ADC0 | 270° pot |
+| Active buzzer | GP7 | Driven by PWM for volume/tone |
+| Green indicator LED | GP14 | Mirrors beeps, key presses |
+| Blue team button | GP2 | Active low, internal pull-up - Metal Footswitch with common 16mm dia circular aviation plug |
+| Red team button| GP6 | Active low, internal pull-up - Metal Footswitch with common 16mm dia circular aviation plug |
+| Enter button | GP17 | Active low, internal pull-up |
+| Boot button | GP12 | Enters the USB bootloader |
+
+## Controls
+
+- **Knob**: on a menu item that has a value, turning the knob changes it directly (the value blinks while the knob controls it).
+- **`*` / `#`**: move up / down in menus.
+- **Enter** or **`0`**: select. `0` acts as Enter except where digits are typed (code entry, safe picking).
+
+## Game modes
+
+- **Classic KOTH**: after a 10 s countdown, teams hold their foot switch to capture. First to reach WIN TIME wins. If ROUND TIME runs out, overtime starts: the losing team keeps it alive by capping, and each lead change shortens the overtime window. The LED rope shows each team's progress from the centre outwards.
+- **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code and a short silent start.
+- **Safe Pick**: turn the knob to find a hidden number, guided by beeps and the LED rope (faster beeps and yellow-to-blue colour as you get closer). Press `0` to try; a wrong try locks you out for 5 s. Crack the set number of ROUNDS as fast as you can.
+- **SAFE+BOMB**: the bomb is armed immediately. Crack the safe, then type the defuse code, all before the bomb goes off.
+- **System**: numpad, LED rope and green LED tests, beeper settings (TEST BEEP, VOLUME, TONE, SOUND on/off), enter bootloader.
+
+Menu settings are kept in RAM and reset to their defaults at power-off.
+
+## System Settings ##
+
+Under the settings submenu, there are various functions for testing hardware and for entering the bootloader.
+
+## Hidden key combos
+
+| Combo | Effect |
+|---|---|
+| Hold `0` while powering on | Starts with VOLUME at 1% (two extra green LED blinks confirm it) |
+| Hold `1` + `3` + `*` + `#` | Enters the USB bootloader (any three of them also work, due to keypad ghosting) |
+
+## Adjusting settings and defines
+
+Everything tunable is a `#define` near the top of [koth-timer.cpp](koth-timer.cpp), grouped by section with comments: pins, pot deadzones/smoothing, beeper volumes and tones, and per-game limits, defaults and timings (e.g. `DEFAULT_ROUND_TIME`, `BOMB_TIME_MAX_SECONDS`, `SAFE_TOLERANCE`). Change the value and rebuild.
+
+Menu-editable settings are a `configured_*` variable plus a `MenuValue` entry in `menu_value()` giving its min, max, step and unit. Keep menu labels and values within 16 characters (the display is 16 x 8 characters).
+
+## Adding a game mode
+
+1. Add the mode to `enum class GameMode`.
+2. Add `MenuItemID`s for its START action and any settings, with `configured_*` variables and `menu_value()` entries.
+3. Build a `MenuItem` array and `MenuScreen` for it, and add it to `main_menu_items`.
+4. In the `ACTION` handler, set `active_mode` and a start-request flag for your START item.
+5. Write the game's state (a struct with a phase enum) and its `start_`, `update_`, `draw_`, LED render and sound functions, then call them from the main loop alongside the existing modes (search for `GameMode::SAFE` to find each spot).
+6. If the mode uses digit keys, add it to `numpad_digits_in_use` so `0` isn't treated as Enter.
+
+
+## Building
+
+1. Install [VS Code](https://code.visualstudio.com/) and the **Raspberry Pi Pico** extension. It downloads the Pico SDK (2.3.0), toolchain and picotool.
+2. Clone with submodules (the `pico-oled` display library):
+   ```
+   git clone --recurse-submodules https://github.com/AlbertPhan/koth-timer
+   ```
+3. Open the folder in VS Code and use the extension's **Compile Project** (or run `ninja -C build`).
+4. Flash `build/koth-timer.uf2`: enter the bootloader (Boot button, the hidden combo, ENTER BOOT in the System menu) and copy the file to the `RPI-RP2` drive, or use the extension's **Run Project**.
+
+USB serial (stdio) prints debug info such as key presses and safe targets.
+
+## AI disclosure
+
+Several aspects of this koth-timer were code-assisted by AI. I made all the decisions of what to add and how the game modes should feel.
