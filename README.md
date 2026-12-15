@@ -27,7 +27,7 @@ Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It r
 ## Game modes
 
 - **Classic KOTH**: after a 10 s countdown, teams hold their foot switch to capture. First to reach WIN TIME wins. If ROUND TIME runs out, overtime starts: the losing team keeps it alive by capping, and each lead change shortens the overtime window. The LED rope shows each team's progress from the centre outwards.
-- **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code and a short silent start.
+- **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out, and drop to a quieter HIGH tone after the first 10 s to protect the defuser's ears. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code and a short silent start.
 - **Safe Pick**: turn the knob to find a hidden number, guided by beeps and the LED rope (faster beeps and blue flashes as you get closer). Press `0` to try; a wrong try locks you out for 5 s. Crack the set number of ROUNDS as fast as you can.
 - **SAFE+BOMB**: the bomb is armed immediately. Crack the safe, then type the defuse code, all before the bomb goes off.
 - **TALK & DEFUSE**: a team game where the defuser sees the bomb and the experts read the manual (see [Talk & Defuse manual](#talk--defuse-manual)). Solve the modules (Wires, Button, Code, Dial) one at a time. TRIAL adds a time penalty per mistake; 3 STRIKES has a bomb timer and explodes on the third mistake. MODULES picks EACH (one of every type), a single type for testing, or 1-10 random modules.
@@ -44,7 +44,7 @@ Under the settings submenu, there are various functions for testing hardware and
 | Combo | Effect |
 |---|---|
 | Hold `0` while powering on | Starts with VOLUME at 1% (two extra green LED blinks confirm it) |
-| Hold `1` + `3` + `*` + `#` | Enters the USB bootloader (any three of them also work, due to keypad ghosting) |
+| Hold `ENTER` + `*` + `#` | Enters the USB bootloader |
 
 ## Adjusting settings and defines
 

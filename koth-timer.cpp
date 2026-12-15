@@ -138,12 +138,12 @@ extern "C" {
 #define BOMB_CODE_LENGTH_MIN 4
 #define BOMB_CODE_LENGTH_MAX 32 // 2 lines of 16 on the display
 #define BOMB_CODE_LENGTH_STEP 1
-#define DEFAULT_BOMB_CODE_LENGTH 12
+#define DEFAULT_BOMB_CODE_LENGTH 16
 #define DEFAULT_BOMB_ARM_LENGTH 6 // Arm code uses the same min/max/step as the defuse code
 #define BOMB_TIME_MIN_SECONDS 10
 #define BOMB_TIME_MAX_SECONDS 300
 #define BOMB_TIME_STEP_SECONDS 10
-#define DEFAULT_BOMB_TIME 60
+#define DEFAULT_BOMB_TIME 40
 #define BOMB_WRONG_CODE_MS 1000 // How long "WRONG CODE" shows before the input clears
 // TTT mode: the bomb time is set with the pot while arming, and beeps get quieter for longer times
 #define TTT_BOMB_TIME_MIN_SECONDS 45
@@ -166,6 +166,8 @@ extern "C" {
 #define SAFE_ROUNDS_MIN 1
 #define SAFE_ROUNDS_MAX 10
 #define DEFAULT_SAFE_ROUNDS 3
+#define BOMB_QUIET_AFTER_MS 10000   // BOMB (not TTT): armed beeps start at VOLUME, then drop after this long...
+#define BOMB_QUIET_SOUND_LEVEL 51   // ...to at most this sound level (AUTO scale; 51 = quietest HIGH tone) for the defuser's ears
 #define EAR_SAFE_SOUND_LEVEL_MAX 20 // Cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
 // Talk & Defuse
 #define TALK_MODULES_MAX 10
@@ -2447,8 +2449,16 @@ static void draw_bomb(uint32_t now_ms)
 
 static void update_bomb_sound(uint32_t now_ms)
 {
-    // Only the TTT armed beeps use their own volume
-    buzzer_level_override = (bomb.ttt && bomb.phase == BombPhase::ARMED) ? ttt_sound_level() : 0;
+    // TTT armed beeps use their own volume; plain BOMB beeps get quieter once the defuser is next to the box
+    buzzer_level_override = 0;
+    if (bomb.phase == BombPhase::ARMED) {
+        if (bomb.ttt) {
+            buzzer_level_override = ttt_sound_level();
+        } else if (now_ms - bomb.armed_ms >= BOMB_QUIET_AFTER_MS &&
+                   configured_beeper_volume_percent > BOMB_QUIET_SOUND_LEVEL) {
+            buzzer_level_override = BOMB_QUIET_SOUND_LEVEL;
+        }
+    }
 
     switch (bomb.phase) {
         case BombPhase::IDLE:
@@ -4573,10 +4583,10 @@ int main() {
 
         // Button Handling
         
-        // Hidden: holding 1, 3, * and # together also enters the bootloader
-        const uint16_t bootloader_combo = numpad_key_bit('1') | numpad_key_bit('3') |
-                                          numpad_key_bit('*') | numpad_key_bit('#');
-        if (btn_pressed[BUTTON_BOOT] || (numpad_held & bootloader_combo) == bootloader_combo) {
+        // Hidden: holding Enter, * and # together also enters the bootloader
+        const uint16_t bootloader_keys = numpad_key_bit('*') | numpad_key_bit('#');
+        if (btn_pressed[BUTTON_BOOT] ||
+            (btn_active[BUTTON_ENTER] && (numpad_held & bootloader_keys) == bootloader_keys)) {
             enter_bootloader();
         }
 
