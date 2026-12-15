@@ -2682,30 +2682,6 @@ static bool safe_light_on()
     return indicator_lamp_on;
 }
 
-static void draw_circle(int16_t center_x, int16_t center_y, int16_t radius)
-{
-    // Midpoint circle
-    int16_t x = radius;
-    int16_t y = 0;
-    int16_t error = 1 - radius;
-    while (x >= y) {
-        const int points[8][2] = {
-            { x,  y}, { y,  x}, {-y,  x}, {-x,  y},
-            {-x, -y}, {-y, -x}, { y, -x}, { x, -y},
-        };
-        for (const auto& point : points) {
-            display.draw_pixel((uint8_t) (center_x + point[0]), (uint8_t) (center_y + point[1]));
-        }
-        y++;
-        if (error < 0) {
-            error += 2 * y + 1;
-        } else {
-            x--;
-            error += 2 * (y - x) + 1;
-        }
-    }
-}
-
 // "M:SS"
 static void format_minutes_seconds(char* buffer, size_t size, uint32_t ms)
 {
@@ -2726,8 +2702,8 @@ static void draw_safe(uint32_t now_ms)
             // Dial: circle with ticks every 60 numbers; the 270 deg sweep matches the knob, gap at the bottom
             const int16_t center_x = 30;
             const int16_t center_y = 31;
-            draw_circle(center_x, center_y, 30);
-            draw_circle(center_x, center_y, 2);
+            display.draw_circle(center_x, center_y, 30);
+            display.draw_circle(center_x, center_y, 2);
             safe_dial.set_position(center_x, center_y);
             safe_dial.set_scale(0, SAFE_DIAL_MAX, 135, 405);
             safe_dial.set_markers(9, 27, 4, 0);
@@ -4042,14 +4018,6 @@ static void draw_wires(const WiresModule& m, uint32_t now_ms, bool show_selectio
     }
 }
 
-static void fill_circle(int16_t center_x, int16_t center_y, int16_t radius)
-{
-    for (int16_t dy = -radius; dy <= radius; dy++) {
-        const int16_t half = (int16_t) sqrtf((float) (radius * radius - dy * dy));
-        display.draw_fast_hline((uint8_t) (center_x - half), (uint8_t) (center_x + half), (uint8_t) (center_y + dy));
-    }
-}
-
 // Big round button with its word (left), and the 4 hold circles stacked on its right.
 // Pressed: the button fills in, with the word in a cleared box.
 static void draw_button(const ButtonModule& m)
@@ -4064,11 +4032,11 @@ static void draw_button(const ButtonModule& m)
     const uint8_t text_y = (uint8_t) (center_y - text_height / 2);
 
     if (m.down) {
-        fill_circle(center_x, center_y, radius);
+        display.fill_circle(center_x, center_y, radius);
         display.fill_rect(1, text_x - 2, text_y - 2, text_x + text_width + 1, text_y + text_height + 1);
     } else {
-        draw_circle(center_x, center_y, radius);
-        draw_circle(center_x, center_y, radius - 1);
+        display.draw_circle(center_x, center_y, radius);
+        display.draw_circle(center_x, center_y, radius - 1);
     }
     display.set_cursor(text_x, text_y);
     display.print(text);
@@ -4079,9 +4047,9 @@ static void draw_button(const ButtonModule& m)
     for (uint8_t i = 0; i < BUTTON_CIRCLES; i++) {
         const int16_t y = (int16_t) (10 + i * 14);
         if (i < m.lit) {
-            fill_circle(circle_x, y, circle_radius);
+            display.fill_circle(circle_x, y, circle_radius);
         } else {
-            draw_circle(circle_x, y, circle_radius);
+            display.draw_circle(circle_x, y, circle_radius);
         }
     }
 }
@@ -4131,9 +4099,9 @@ static void draw_dial(const DialModule& m)
             const int16_t x = 5 + col * 8;
             const int16_t y = 5 + row * 9;
             if (bits & (0x80 >> (row * 4 + col))) {
-                fill_circle(x, y, 3);
+                display.fill_circle(x, y, 3);
             } else {
-                draw_circle(x, y, 3);
+                display.draw_circle(x, y, 3);
             }
         }
     }
@@ -4141,8 +4109,8 @@ static void draw_dial(const DialModule& m)
     const int16_t center_x = 56;
     const int16_t center_y = 38;
     const int16_t radius = 18;
-    draw_circle(center_x, center_y, radius);
-    fill_circle(center_x, center_y, 2);
+    display.draw_circle(center_x, center_y, radius);
+    display.fill_circle(center_x, center_y, 2);
     for (uint8_t i = 0; i < DIAL_POSITIONS; i++) {
         const float angle = (135.0f + i * 270.0f / (DIAL_POSITIONS - 1)) * (float) M_PI / 180.0f;
         const float c = cosf(angle);

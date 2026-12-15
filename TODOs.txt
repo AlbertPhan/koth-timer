@@ -183,7 +183,7 @@ System Settings
 
 
 Pico-oled
-[] Add in circle draw function to repo
+[x] Add in circle draw function to repo
 
 Refactoring to do
 [x] Have a game state machine instead of state flags.
