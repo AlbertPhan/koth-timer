@@ -150,3 +150,34 @@ The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered
 | **Opposite** | 5 | 6 | 7 | 8 | 1 | 2 | 3 | 4 |
 
 **Example:** pattern for position 6, LAMP lit, 10 LEDs lit: 6 → 7 → **3**. Turn to 3.
+
+<div style="page-break-before: always; break-before: page;"></div>
+
+## Module: Radio
+
+The bomb shows a **radio tuning scale** with a needle, and the frequency below it (138.70 to 141.30 MHz).
+
+**Controls:** turn the knob to tune, in steps of 0.05 MHz. **0** or **Enter** locks in the frequency shown.
+
+The **LAMP** is used by the radio during this module: ignore it as an indicator here.
+
+**Step 1.** The defuser tunes until they find the station: the lamp will blink faster and the morse code will be louder near the station. **On** the station, the LAMP blinks as fast as it can. The defuser reads out that frequency.
+
+**Step 2.** Look up the station's lock-in frequency.
+
+| Station (MHz) | Lock-in (MHz) |
+|---|---|
+| 138.75 | 140.70 |
+| 139.10 | 141.00 |
+| 139.45 | 138.85 |
+| 139.85 | 141.15 |
+| 140.20 | 139.25 |
+| 140.55 | 139.70 |
+| 140.90 | 138.95 |
+| 141.25 | 140.35 |
+
+**Step 3.** An **even** number of LEDs lit: add 0.05 MHz to the lock-in frequency.
+
+**Step 4.** The defuser tunes to that frequency and locks it in. The lock-in frequency makes no sound: read the number on the screen.
+
+**Example:** station 139.85, 6 LEDs lit: 141.15 + 0.05 = **141.20**. Lock in 141.20.

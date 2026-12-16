@@ -171,7 +171,7 @@ extern "C" {
 #define EAR_SAFE_SOUND_LEVEL_MAX 20 // Cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
 // Talk & Defuse
 #define TALK_MODULES_MAX 10
-#define TALK_MODULE_TYPES 4          // Module types (TalkModuleType); MODULES offers each one on its own
+#define TALK_MODULE_TYPES 5          // Module types (TalkModuleType); MODULES offers each one on its own
 #define TALK_TIME_MIN_SECONDS 30     // 3 STRIKES bomb time
 #define TALK_TIME_MAX_SECONDS 600
 #define TALK_TIME_STEP_SECONDS 10
@@ -191,6 +191,21 @@ extern "C" {
 #define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read the same this long before a press or release counts
 #define TALK_CODE_LENGTH 4           // Code module: digits in the code
 #define TALK_CODE_WRONG_MS 1000      // Code module: how long a wrong code shows before the input clears
+#define RADIO_FREQ_MIN 13870         // Radio module: band in 0.01 MHz (138.70-141.30 MHz)...
+#define RADIO_FREQ_MAX 14130
+#define RADIO_FREQ_STEP 5            // ...tuned in 0.05 MHz steps (53 knob positions: ~77 pot counts each, 30 counts of hysteresis)
+#define RADIO_STEPS ((RADIO_FREQ_MAX - RADIO_FREQ_MIN) / RADIO_FREQ_STEP)
+#define RADIO_RANGE_STEPS 10         // The LAMP blinks within this many steps (0.50 MHz) of the station
+#define RADIO_START_GAP_STEPS 20     // The knob starts at least this far (1.00 MHz) from the station
+#define RADIO_BLINK_ON_MS 40         // LAMP blinks: on time...
+#define RADIO_BLINK_FAR_MS 1000      // ...period at the edge of the range...
+#define RADIO_BLINK_NEAR_MS 80       // ...and on the station (fastest)
+#define MORSE_UNIT_MS 80             // Morse dot length (about 15 words per minute)
+#define RADIO_MORSE_RANGE_STEPS 5    // Morse (LOW tone) is heard within this many steps (0.25 MHz) of the station
+#define RADIO_MORSE_FADE_SHIFT 2     // Morse volume divides by 2^this (4) for each step off the station, down to
+                                     // RADIO_MORSE_VOLUME_MIN_PERCENT: quiet until you're right on it
+#define RADIO_MORSE_VOLUME_MAX_PERCENT 8 // Full Morse volume (or VOLUME, if lower)
+#define RADIO_MORSE_VOLUME_MIN_PERCENT 1
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -583,7 +598,7 @@ uint32_t configured_talk_time_seconds = DEFAULT_TALK_TIME; // 3 STRIKES only
 // testing), then 1..TALK_MODULES_MAX random modules
 uint32_t configured_talk_modules = 0;
 static const char* const talk_modules_labels[1 + TALK_MODULE_TYPES + TALK_MODULES_MAX] = {
-    "EACH", "WIRES", "BUTTON", "CODE", "DIAL", // Type names in TalkModuleType order
+    "EACH", "WIRES", "BUTTON", "CODE", "DIAL", "RADIO", // Type names in TalkModuleType order
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
 };
 
@@ -1261,6 +1276,7 @@ enum class BeepPattern {
     SAFE_WRONG,     // Safe picking: one long low beep, once
     COMBO,          // SAFE+BOMB: bomb beeps (TTT rate) with quiet safe proximity beeps in the gaps
     DEFUSED,   // Three quick beeps, once
+    MORSE,     // Radio module: "GRIN TECHNOLOGIES" in Morse, on a loop
     TEST_BEEP  // One beep, once (System > Beeper > Test beep)
 };
 
@@ -1272,6 +1288,18 @@ struct BuzzerState {
 };
 
 static BuzzerState buzzer;
+
+// "GRIN TECHNOLOGIES" in Morse units, alternating beep and gap (dot 1, dash 3, gap 1 inside a letter,
+// 3 between letters, 7 between words, 14 before it repeats)
+static const uint8_t morse_units[] = {
+    3, 1, 3, 1, 1, 3, 1, 1, 3, 1, 1, 3, 1, 1, 1, 3,
+    3, 1, 1, 7, 3, 3, 1, 3, 3, 1, 1, 1, 3, 1, 1, 3,
+    1, 1, 1, 1, 1, 1, 1, 3, 3, 1, 1, 3, 3, 1, 3, 1,
+    3, 3, 1, 1, 3, 1, 1, 1, 1, 3, 3, 1, 3, 1, 3, 3,
+    3, 1, 3, 1, 1, 3, 1, 1, 1, 3, 1, 3, 1, 1, 1, 1,
+    1, 14,
+};
+#define MORSE_ELEMENTS (sizeof(morse_units) / sizeof(morse_units[0]))
 
 // The buzzer pin is driven by PWM.
 // HIGH tone:       PWM runs at BUZZER_PWM_FREQ_HZ (inaudible) and the duty cycle sets the volume.
@@ -1310,6 +1338,7 @@ static uint32_t safe_beep_period_ms(uint32_t feedback_distance)
         - (uint32_t) ((SAFE_BEEP_PERIOD_FAR_MS - SAFE_BEEP_PERIOD_NEAR_MS) * closeness * closeness);
 }
 
+static uint32_t morse_volume_percent = 1;  // Volume of the MORSE pattern (always the LOW tone)
 static uint32_t buzzer_level_override = 0; // Non-zero: sound level (1-100) that replaces TONE and VOLUME (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
@@ -1364,6 +1393,11 @@ static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
     if (safe_sound_style) {
         *tone = TONE_LOW;
         *volume_percent = SAFE_BEEP_VOLUME_PERCENT;
+        return;
+    }
+    if (buzzer.pattern == BeepPattern::MORSE) {
+        *tone = TONE_LOW;
+        *volume_percent = morse_volume_percent;
         return;
     }
     if (buzzer.pattern == BeepPattern::COMBO && combo_source == COMBO_SOURCE_SAFE) {
@@ -1639,6 +1673,16 @@ static void update_buzzer(uint32_t now_ms, uint32_t countdown_remaining_ms, uint
             buzzer.next_change_ms = now_ms + (buzzer.on ? on_ms : std::max<uint32_t>(period_ms - on_ms, 10u));
             break;
         }
+        case BeepPattern::MORSE:
+            // beep_count steps through morse_units: even entries are beeps, odd ones the gaps after them
+            if (buzzer.beep_count >= MORSE_ELEMENTS) {
+                buzzer.beep_count = 0;
+            }
+            buzzer.on = buzzer.beep_count % 2u == 0u;
+            buzzer_output(buzzer.on);
+            buzzer.next_change_ms = now_ms + morse_units[buzzer.beep_count] * MORSE_UNIT_MS;
+            buzzer.beep_count++;
+            break;
         case BeepPattern::DEFUSED:
             buzzer.on = !buzzer.on;
             buzzer_output(buzzer.on);
@@ -2998,6 +3042,7 @@ enum class TalkModuleType
     BUTTON,
     CODE,
     DIAL,
+    RADIO,
     COUNT
 };
 
@@ -3096,6 +3141,38 @@ struct DialModule
     uint8_t position = 0;       // Knob position 1-8 (0 until first read)
 };
 
+// Radio module: the defuser tunes the knob until they hear the station (Morse, louder when closer)
+// and the LAMP blinks fastest, reads the frequency to the experts, then locks in the frequency the
+// manual gives for that station (+0.05 MHz if the LED bar count is even).
+// Frequencies are knob steps: 0 = RADIO_FREQ_MIN, each step RADIO_FREQ_STEP.
+#define RADIO_STATIONS 8
+struct RadioStation
+{
+    uint16_t station;   // 0.01 MHz
+    uint16_t lock;      // 0.01 MHz, before the LED bar rule
+};
+// The manual's station table. Keep in step with MANUAL.md. Every lock-in is at least 0.50 MHz from
+// its station, below the top of the band, and neither it nor it + 0.05 is any station.
+static const RadioStation radio_stations[RADIO_STATIONS] = {
+    {13875, 14070},
+    {13910, 14100},
+    {13945, 13885},
+    {13985, 14115},
+    {14020, 13925},
+    {14055, 13970},
+    {14090, 13895},
+    {14125, 14035},
+};
+
+struct RadioModule
+{
+    uint8_t station = 0;            // Index into radio_stations
+    uint8_t answer = 0;             // Step to lock in
+    uint8_t step = 0;               // Knob step (frequency tuned)
+    uint32_t blink_next_ms = 0;     // LAMP blink timer
+    uint32_t blink_on_until_ms = 0;
+};
+
 struct TalkModule
 {
     TalkModuleType type = TalkModuleType::WIRES;
@@ -3103,6 +3180,7 @@ struct TalkModule
     ButtonModule button;
     CodeModule code;
     DialModule dial;
+    RadioModule radio;
 };
 
 struct TalkGame
@@ -3419,6 +3497,41 @@ static void generate_dial(DialModule& m, bool lamp_lit, uint8_t bar_count)
     m.answer = dial_solve(m.pattern, lamp_lit, bar_count);
 }
 
+static uint8_t radio_step(uint16_t frequency)
+{
+    return (uint8_t) ((frequency - RADIO_FREQ_MIN) / RADIO_FREQ_STEP);
+}
+
+static uint16_t radio_frequency(uint8_t step)
+{
+    return (uint16_t) (RADIO_FREQ_MIN + step * RADIO_FREQ_STEP);
+}
+
+// The manual's radio rules: the station's lock-in frequency, +0.05 MHz if the LED bar count is even
+// (never past the top of the band)
+static uint8_t radio_solve(uint8_t station, uint8_t bar_count)
+{
+    uint8_t step = radio_step(radio_stations[station].lock);
+    if (bar_count % 2u == 0u) {
+        step = (uint8_t) std::min<uint32_t>(step + 1u, RADIO_STEPS);
+    }
+    return step;
+}
+
+// Knob steps from the station
+static uint8_t radio_distance(const RadioModule& m)
+{
+    const uint8_t station = radio_step(radio_stations[m.station].station);
+    return m.step > station ? m.step - station : station - m.step;
+}
+
+static void generate_radio(RadioModule& m, uint8_t bar_count)
+{
+    m = RadioModule{};
+    m.station = (uint8_t) (rand() % RADIO_STATIONS);
+    m.answer = radio_solve(m.station, bar_count);
+}
+
 static void talk_generate_module(TalkModule& module, TalkModuleType type)
 {
     module = TalkModule{};
@@ -3435,6 +3548,9 @@ static void talk_generate_module(TalkModule& module, TalkModuleType type)
             break;
         case TalkModuleType::DIAL:
             generate_dial(module.dial, talk.indicator_lit, talk.bar_count);
+            break;
+        case TalkModuleType::RADIO:
+            generate_radio(module.radio, talk.bar_count);
             break;
         case TalkModuleType::COUNT:
             break;
@@ -3537,6 +3653,21 @@ static void talk_log_module(uint32_t now_ms)
             printf("[TALK]   -> TURN TO %d (knob starts at %d)\n", m.answer, m.position);
             break;
         }
+        case TalkModuleType::RADIO:
+        {
+            const RadioModule& m = module.radio;
+            const RadioStation& station = radio_stations[m.station];
+            const uint16_t answer = radio_frequency(m.answer);
+            const uint16_t start = radio_frequency(m.step);
+            talk_log(now_ms, "Module %d/%d RADIO station %d.%02d -> lock-in %d.%02d",
+                     talk.current + 1, talk.module_count, station.station / 100, station.station % 100,
+                     station.lock / 100, station.lock % 100);
+            printf("[TALK]   bar %d (%s)%s\n", talk.bar_count, talk.bar_count % 2u ? "odd" : "even",
+                   talk.bar_count % 2u ? "" : " (+0.05)");
+            printf("[TALK]   -> LOCK IN %d.%02d (knob starts at %d.%02d)\n", answer / 100, answer % 100,
+                   start / 100, start % 100);
+            break;
+        }
         case TalkModuleType::COUNT:
             break;
     }
@@ -3556,12 +3687,25 @@ static void talk_begin_module(TalkModule& module)
             m.answer = dial_solve(m.pattern, talk.indicator_lit, talk.bar_count);
         }
     }
+    if (module.type == TalkModuleType::RADIO) {
+        // Start where the knob is, at least RADIO_START_GAP_STEPS from the station, so it has to be found.
+        // Never the same station twice in a row.
+        static uint8_t last_station = RADIO_STATIONS; // None yet
+        RadioModule& m = module.radio;
+        start_pot_edit();
+        m.step = (uint8_t) pot_band(safe_pot_raw(), RADIO_STEPS + 1);
+        for (uint8_t tries = 0; (radio_distance(m) < RADIO_START_GAP_STEPS || m.station == last_station) && tries < 50; tries++) {
+            m.station = (uint8_t) (rand() % RADIO_STATIONS);
+            m.answer = radio_solve(m.station, talk.bar_count);
+        }
+        last_station = m.station;
+    }
 }
 
 static void start_talk_game(uint32_t now_ms)
 {
     talk = TalkGame{};
-    srand(time_us_32());
+    srand(time_us_32() ^ ((uint32_t) rand() << 1)); // Mix in the last game's random state too
     talk.mode = (uint8_t) configured_talk_mode;
     talk.bomb_time_ms = configured_talk_time_seconds * 1000u;
     talk.indicator_lit = (rand() % 2) != 0;
@@ -3715,6 +3859,19 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             }
             break;
         }
+        case TalkModuleType::RADIO:
+        {
+            const RadioModule& m = module.radio;
+            const uint16_t tuned = radio_frequency(m.step);
+            const uint16_t answer = radio_frequency(m.answer);
+            if (result == TalkKeyResult::SOLVED) {
+                talk_log(now_ms, "locked in %d.%02d: CORRECT", tuned / 100, tuned % 100);
+            } else if (result == TalkKeyResult::MISTAKE) {
+                talk_log(now_ms, "locked in %d.%02d, needed %d.%02d: WRONG", tuned / 100, tuned % 100,
+                         answer / 100, answer % 100);
+            }
+            break;
+        }
         case TalkModuleType::BUTTON: // Logged by button_update
         case TalkModuleType::COUNT:
             break;
@@ -3800,12 +3957,36 @@ static void dial_update(DialModule& m, uint32_t now_ms)
     }
 }
 
+static TalkKeyResult radio_key(RadioModule& m, char key)
+{
+    if (key != '0' && key != 'E') {
+        return TalkKeyResult::NONE;
+    }
+    return m.step == m.answer ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
+}
+
+// Reads the knob into frequency steps (with hysteresis); logs changes while the station is in range
+static void radio_update(RadioModule& m, uint32_t now_ms)
+{
+    const uint8_t step = (uint8_t) pot_to_value(safe_pot_raw(), m.step, 0, RADIO_STEPS, 1);
+    if (step != m.step) {
+        m.step = step;
+        const uint8_t distance = radio_distance(m);
+        if (distance <= RADIO_RANGE_STEPS) {
+            const uint16_t tuned = radio_frequency(step);
+            talk_log(now_ms, "tuned %d.%02d (%d step%s from the station)", tuned / 100, tuned % 100, distance,
+                     distance == 1 ? "" : "s");
+        }
+    }
+}
+
 static TalkKeyResult talk_module_key(TalkModule& module, char key)
 {
     switch (module.type) {
         case TalkModuleType::WIRES: return wires_key(module.wires, key);
         case TalkModuleType::CODE: return code_key(module.code, key);
         case TalkModuleType::DIAL: return dial_key(module.dial, key);
+        case TalkModuleType::RADIO: return radio_key(module.radio, key);
         case TalkModuleType::BUTTON: break; // Uses the held state (button_update) instead
         case TalkModuleType::COUNT: break;
     }
@@ -3897,6 +4078,7 @@ static TalkKeyResult talk_module_update(TalkModule& module, uint32_t now_ms, boo
         case TalkModuleType::BUTTON: return button_update(module.button, now_ms, button_down);
         case TalkModuleType::CODE: code_update(module.code, now_ms); break;
         case TalkModuleType::DIAL: dial_update(module.dial, now_ms); break;
+        case TalkModuleType::RADIO: radio_update(module.radio, now_ms); break;
         case TalkModuleType::WIRES: break;
         case TalkModuleType::COUNT: break;
     }
@@ -4129,6 +4311,47 @@ static void draw_dial(const DialModule& m)
     }
 }
 
+// Tuning scale (1.5 px per 0.05 MHz step, a tick every 0.50 MHz, taller and labelled at whole MHz)
+// with a needle, and the frequency in the large font below.
+static uint8_t radio_scale_x(uint8_t step)
+{
+    return (uint8_t) (3 + step * 3 / 2);
+}
+
+static void draw_radio(const RadioModule& m)
+{
+    const uint8_t base_y = 22;  // Scale line
+    display.draw_fast_hline(radio_scale_x(0), radio_scale_x(RADIO_STEPS), base_y);
+    for (uint16_t f = (RADIO_FREQ_MIN + 49) / 50 * 50; f <= RADIO_FREQ_MAX; f += 50) { // Every 0.50 MHz
+        const uint8_t x = radio_scale_x(radio_step(f));
+        const bool major = f % 100 == 0;
+        display.draw_fast_vline(base_y - (major ? 6 : 3), base_y, x);
+        if (major) {
+            char label[4];
+            snprintf(label, sizeof(label), "%d", f / 100);
+            display.set_cursor(x - 5, base_y + 3);
+            display.print(label);
+        }
+    }
+
+    // Needle with a small arrow head on top
+    const uint8_t x = radio_scale_x(m.step);
+    display.draw_fast_vline(4, base_y + 1, x);
+    display.draw_fast_hline(x - 2, x + 2, 4);
+    display.draw_fast_hline(x - 1, x + 1, 5);
+
+    const uint16_t frequency = radio_frequency(m.step);
+    const uint8_t center_x = radio_scale_x(RADIO_STEPS / 2);
+    char text[12];
+    snprintf(text, sizeof(text), "%d.%02d", frequency / 100, frequency % 100);
+    display.set_font(press_start_2p);
+    display.set_cursor(center_x - 8 * 6 / 2, 38);
+    display.print(text);
+    display.set_font(too_simple);
+    display.set_cursor(center_x - 6, 50);
+    display.print("MHZ");
+}
+
 static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool show_selection)
 {
     switch (module.type) {
@@ -4136,6 +4359,7 @@ static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool sho
         case TalkModuleType::BUTTON: draw_button(module.button); break;
         case TalkModuleType::CODE: draw_code(module.code, now_ms); break;
         case TalkModuleType::DIAL: draw_dial(module.dial); break;
+        case TalkModuleType::RADIO: draw_radio(module.radio); break;
         case TalkModuleType::COUNT: break;
     }
 }
@@ -4148,6 +4372,7 @@ static const char* talk_module_action(const TalkModule& module)
         case TalkModuleType::BUTTON: return "0:PRESS";
         case TalkModuleType::CODE: return "0-9: TYPE";
         case TalkModuleType::DIAL: return "0:SUBMIT";
+        case TalkModuleType::RADIO: return "0/E: LOCK";
         case TalkModuleType::COUNT: break;
     }
     return "0:ENTER";
@@ -4227,6 +4452,9 @@ static void draw_talk(uint32_t now_ms)
                 display.print("KNOB: TURN");
                 display.set_cursor(x, 8 * line_height);
                 display.print("E: SUBMIT");
+            } else if (module.type == TalkModuleType::RADIO) {
+                display.set_cursor(x, 8 * line_height);
+                display.print("KNOB: TUNE");
             }
             display.set_cursor(x, 9 * line_height);
             display.print(talk_module_action(module));
@@ -4290,6 +4518,29 @@ static uint32_t talk_beep_countdown_ms(uint32_t now_ms)
                                           : TALK_TRIAL_BEEP_PERIOD_MS * TTT_BEEP_PERIOD_DIVISOR;
 }
 
+// LAMP: the bomb indicator, except during the radio module, where it blinks faster closer to the
+// station (fastest on it) and is off out of range
+static bool talk_lamp_on(uint32_t now_ms)
+{
+    if (talk.phase != TalkPhase::PLAYING || talk.next_module_ms != 0 ||
+        talk.modules[talk.current].type != TalkModuleType::RADIO) {
+        return talk.indicator_lit;
+    }
+    RadioModule& m = talk.modules[talk.current].radio;
+    const uint8_t distance = radio_distance(m);
+    if (distance > RADIO_RANGE_STEPS) {
+        return false;
+    }
+    if ((int32_t) (now_ms - m.blink_next_ms) >= 0) {
+        const float closeness = 1.0f - (float) distance / (float) RADIO_RANGE_STEPS;
+        const uint32_t period_ms = RADIO_BLINK_FAR_MS
+            - (uint32_t) ((RADIO_BLINK_FAR_MS - RADIO_BLINK_NEAR_MS) * closeness * closeness);
+        m.blink_on_until_ms = now_ms + RADIO_BLINK_ON_MS;
+        m.blink_next_ms = now_ms + period_ms;
+    }
+    return (int32_t) (now_ms - m.blink_on_until_ms) < 0;
+}
+
 static void update_talk_sound(uint32_t now_ms, bool in_menu)
 {
     safe_sound_style = false;
@@ -4312,6 +4563,27 @@ static void update_talk_sound(uint32_t now_ms, bool in_menu)
         case TalkPhase::PLAYING:
             if (buzzer.pattern == BeepPattern::DEFUSED || buzzer.pattern == BeepPattern::SAFE_WRONG) {
                 return; // Let it finish
+            }
+            if (talk.modules[talk.current].type == TalkModuleType::RADIO && talk.next_module_ms == 0) {
+                // Radio: the bomb beeps are muted. The station's Morse (LOW tone) is heard within
+                // RADIO_MORSE_RANGE_STEPS and fades exponentially: full volume only on the station.
+                const uint8_t distance = radio_distance(talk.modules[talk.current].radio);
+                if (distance <= RADIO_MORSE_RANGE_STEPS) {
+                    const uint32_t full = std::clamp<uint32_t>(configured_beeper_volume_percent,
+                                                               RADIO_MORSE_VOLUME_MIN_PERCENT, RADIO_MORSE_VOLUME_MAX_PERCENT);
+                    const uint32_t volume = std::max<uint32_t>(full >> (RADIO_MORSE_FADE_SHIFT * distance),
+                                                               RADIO_MORSE_VOLUME_MIN_PERCENT);
+                    morse_volume_percent = volume;
+                    start_beep_pattern(BeepPattern::MORSE, now_ms);
+                    static uint32_t logged_volume = 0;
+                    if (volume != logged_volume) {
+                        logged_volume = volume;
+                        talk_log(now_ms, "morse LOW tone, volume %lu%%", (unsigned long) volume);
+                    }
+                } else {
+                    stop_buzzer();
+                }
+                break;
             }
             start_beep_pattern(BeepPattern::TTT_BOMB, now_ms);
             break;
@@ -4466,8 +4738,8 @@ int main() {
         indicator_follows_beeper = !menu_active;
         // TALK & DEFUSE: the green LED is a bomb indicator and shows nothing else during the game
         indicator_override = !menu_active && active_mode == GameMode::TALK && talk.phase != TalkPhase::IDLE;
-        indicator_override_on = talk.indicator_lit;
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+        indicator_override_on = talk_lamp_on(now_ms);
         update_indicator_extra(now_ms, menu_active);
         if (active_mode == GameMode::TALK) {
             update_buzzer(now_ms, talk_beep_countdown_ms(now_ms), 0);
