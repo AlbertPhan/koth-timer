@@ -117,7 +117,7 @@ Gamemodes:
     Modules
     A bomb game will consists of several modules. A module represents a single screen that needs to be solved before moving on to the next.
 
-    Module Wires
+    [x] Module Wires
         3-6 Horizontal wires can appear. There should be enough space to display them on in the module graphics area. A blinking box around the wire shows which one is being selected. Normal up and down plus 0 keys will be used to control which wire to CUT.
         Types of wires:
             Line (Solid)
@@ -132,7 +132,7 @@ Gamemodes:
         - Wire ordering begins with the first on the top.
         See specific rules in MANUAL.md
 
-    Modules Button
+    [x] Modules Button
         There is large button with text in the center. (Graphic can be a simple circle with text. When pressed, it can invert the colours)
         There are also 4 circles arranged vertically on the right of the button. This will determine what to do when the button is pressed and the circles randomly light up (turn solid). The circles will be random each time the button is pressed.
         Enter or 0 could be used to press the button.
@@ -151,15 +151,19 @@ Gamemodes:
 
 
 
-    Modules Bomb Code Defusal
+    [x] Modules Bomb Code Defusal
         To be determined
 
-    End Screen:
-        - "BOMB DEFUSED!" or "BOOM! BOMB EXPLODED"
-        - Mistake counter
-        - Time penalty from mistakes
-        - Total Time taken (including penalties)
-        - Press Enter to exit. 0 key should not exit.
+        End Screen:
+            - "BOMB DEFUSED!" or "BOOM! BOMB EXPLODED"
+            - Mistake counter
+            - Time penalty from mistakes
+            - Total Time taken (including penalties)
+            - Press Enter to exit. 0 key should not exit.
+
+    [x] Modules Dial
+    [x] Module Radio
+        Uses a tuning frequency mechanic, with lamp blinking. Relay that information back to the team to get the correct station to lock.
 
 
 [x] Added debug info back into screen during gameplay
