@@ -183,8 +183,9 @@ extern "C" {
 #define TALK_BAR_BRIGHTNESS 80
 #define TALK_BAR_HUE_DEG 240        // LED bar colour (blue, so it can't be mixed up with the green LED)
 #define TALK_BAR_HIGH 8              // Wire rules: "more than 8 LEDs lit"
-#define TALK_MESSAGE_MS 1000         // How long "WRONG!" / "DONE!" shows
-#define TALK_MODULE_DONE_MS 800      // Pause after solving a module before the next one appears
+#define TALK_MISTAKE_MS 1200         // Full-screen "WRONG!" after a mistake (module hidden, keys ignored)
+#define TALK_MODULE_DONE_MS 1200     // Full-screen "DISARMED!" after solving a module, then the next one
+#define TALK_END_MESSAGE_MS 2500     // Full-screen "BOMB DEFUSED!" / "BOOM!" when the game ends, then the end screen
 #define TALK_SELECT_BLINK_MS 300     // Blink rate of the selection box
 #define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
 #define TALK_BUTTON_TAP_MS 500       // Button released before this = a tap; held longer = a hold (circles light up)
@@ -3216,9 +3217,8 @@ struct TalkGame
     uint32_t start_ms = 0;
     uint32_t end_ms = 0;
     uint32_t bomb_time_ms = 0;      // 3 STRIKES
-    uint32_t next_module_ms = 0;    // Non-zero: module solved, next one appears at this time
-    const char* message = nullptr;
-    uint32_t message_until_ms = 0;
+    uint32_t next_module_ms = 0;    // Non-zero: module solved ("DISARMED!" showing), next one appears at this time
+    uint32_t mistake_until_ms = 0;  // Non-zero: "WRONG!" showing until this time
     BeepPattern pending_sound = BeepPattern::NONE;
     bool end_sound_played = false;
     char shown_timer[16] = {};      // Timer text on the last drawn frame (what the defuser saw)
@@ -3797,10 +3797,27 @@ static void talk_timer_text(char* buffer, size_t size, uint32_t now_ms)
     }
 }
 
-static void talk_show_message(const char* message, uint32_t now_ms)
+// A full-screen message is showing (module solved or a mistake): the module is hidden
+static bool talk_showing_message()
 {
-    talk.message = message;
-    talk.message_until_ms = now_ms + TALK_MESSAGE_MS;
+    return talk.next_module_ms != 0 || talk.mistake_until_ms != 0;
+}
+
+// Back to the module after the mistake message: start it clean
+static void talk_resume_after_mistake(TalkModule& module)
+{
+    if (module.type == TalkModuleType::BUTTON) {
+        ButtonModule& m = module.button;
+        m.down = false;
+        m.lit = 0;
+        m.wait_for_up = true; // A press still held from before doesn't count
+    } else if (module.type == TalkModuleType::CODE) {
+        CodeModule& m = module.code;
+        m.wrong = false;
+        m.wrong_until_ms = 0;
+        m.input_length = 0;
+        m.input[0] = '\0';
+    }
 }
 
 static void talk_end(TalkPhase phase, uint32_t now_ms)
@@ -4131,7 +4148,16 @@ static void update_talk(uint32_t now_ms, char key, bool button_down)
         talk.next_module_ms = 0;
         talk.current++;
         talk_begin_module(talk.modules[talk.current]);
-    talk_log_module(now_ms);
+        talk_log_module(now_ms);
+    }
+
+    // Mistake message: keys are ignored until it's gone
+    if (talk.mistake_until_ms != 0) {
+        if ((int32_t) (now_ms - talk.mistake_until_ms) < 0) {
+            return;
+        }
+        talk.mistake_until_ms = 0;
+        talk_resume_after_mistake(talk.modules[talk.current]);
     }
 
     TalkModule& module = talk.modules[talk.current];
@@ -4149,7 +4175,6 @@ static void update_talk(uint32_t now_ms, char key, bool button_down)
                 talk_end(TalkPhase::DEFUSED, now_ms);
             } else {
                 talk.next_module_ms = now_ms + TALK_MODULE_DONE_MS;
-                talk_show_message("DONE!", now_ms);
                 talk.pending_sound = BeepPattern::DEFUSED;
             }
             break;
@@ -4158,7 +4183,7 @@ static void update_talk(uint32_t now_ms, char key, bool button_down)
             if (talk.mode == TALK_MODE_STRIKES && talk.mistakes >= TALK_STRIKES) {
                 talk_end(TalkPhase::EXPLODED, now_ms);
             } else {
-                talk_show_message("WRONG!", now_ms);
+                talk.mistake_until_ms = now_ms + TALK_MISTAKE_MS;
                 talk.pending_sound = BeepPattern::SAFE_WRONG;
             }
             break;
@@ -4405,6 +4430,54 @@ static const char* talk_module_action(const TalkModule& module)
     return "0:ENTER";
 }
 
+// The full-screen "BOMB DEFUSED!" / "BOOM!" is showing (Enter can't leave the end screen yet)
+static bool talk_showing_end_message(uint32_t now_ms)
+{
+    return (talk.phase == TalkPhase::DEFUSED || talk.phase == TalkPhase::EXPLODED) &&
+           now_ms - talk.end_ms < TALK_END_MESSAGE_MS;
+}
+
+// Prints text centred across the screen at y in the current font
+static void print_centered(const char* text, uint8_t y)
+{
+    uint8_t width, height;
+    display.get_str_dimensions(text, &width, &height);
+    display.set_cursor((uint8_t) (width < DISPLAY_WIDTH ? (DISPLAY_WIDTH - width) / 2 : 0), y);
+    display.print(text);
+}
+
+// Full-screen message in the big font: "DISARMED!" after a solved module, "WRONG!" after a mistake.
+// The mistake's border flashes.
+static void draw_talk_message(uint32_t now_ms)
+{
+    char line[24];
+    const bool mistake = talk.mistake_until_ms != 0;
+    display.set_font(press_start_2p);
+    if (!mistake || (now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
+        display.draw_box(0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+        display.draw_box(2, 2, DISPLAY_WIDTH - 3, DISPLAY_HEIGHT - 3);
+    }
+    if (mistake) {
+        print_centered("WRONG!", 18);
+        if (talk.mode == TALK_MODE_STRIKES) {
+            // Strikes as on the right column: X used, - left ("X X -")
+            for (uint8_t i = 0; i < TALK_STRIKES; i++) {
+                line[2 * i] = i < talk.mistakes ? 'X' : '-';
+                line[2 * i + 1] = ' ';
+            }
+            line[2 * TALK_STRIKES - 1] = '\0';
+        } else {
+            snprintf(line, sizeof(line), "+%lu SECONDS", (unsigned long) (TALK_PENALTY_MS / 1000u));
+        }
+    } else {
+        snprintf(line, sizeof(line), "MODULE %d/%d", talk.current + 1, talk.module_count);
+        print_centered(line, 18);
+        snprintf(line, sizeof(line), "DISARMED!");
+    }
+    print_centered(line, 36);
+    display.set_font(too_simple);
+}
+
 static void draw_talk(uint32_t now_ms)
 {
     char line[24];
@@ -4418,8 +4491,12 @@ static void draw_talk(uint32_t now_ms)
 
         case TalkPhase::PLAYING:
         {
+            if (talk_showing_message()) {
+                draw_talk_message(now_ms);
+                break;
+            }
             const TalkModule& module = talk.modules[talk.current];
-            talk_draw_module(module, now_ms, talk.next_module_ms == 0);
+            talk_draw_module(module, now_ms, true);
 
             // Right column
             const uint8_t x = 85;
@@ -4451,18 +4528,6 @@ static void draw_talk(uint32_t now_ms)
             display.set_cursor(x, 5 * line_height);
             display.print(line);
 
-            // Flashing message; a wrong try in TIME TRIAL shows the penalty
-            if (talk.message && now_ms < talk.message_until_ms &&
-                (now_ms / SAFE_WAIT_FLASH_MS) % 2u == 0u) {
-                display.set_cursor(x, 6 * line_height);
-                if (!strikes && strcmp(talk.message, "WRONG!") == 0) {
-                    snprintf(line, sizeof(line), "+%lus", (unsigned long) (TALK_PENALTY_MS / 1000u));
-                    display.print(line);
-                } else {
-                    display.print(talk.message);
-                }
-            }
-
             if (module.type == TalkModuleType::WIRES) {
                 display.set_cursor(x, 7 * line_height);
                 display.print("STAR: UP"); // The font's * is only 1 px wide
@@ -4492,6 +4557,15 @@ static void draw_talk(uint32_t now_ms)
         case TalkPhase::EXPLODED:
         {
             const bool defused = talk.phase == TalkPhase::DEFUSED;
+            if (talk_showing_end_message(now_ms)) {
+                display.set_font(press_start_2p);
+                display.draw_box(0, 0, DISPLAY_WIDTH - 1, DISPLAY_HEIGHT - 1);
+                display.draw_box(2, 2, DISPLAY_WIDTH - 3, DISPLAY_HEIGHT - 3);
+                print_centered(defused ? "BOMB" : "BOOM!", 18);
+                print_centered(defused ? "DEFUSED!" : "BOMB EXPLODED", 36);
+                display.set_font(too_simple);
+                break;
+            }
             display.set_cursor(0, 0);
             display.print(defused ? "BOMB DEFUSED!" : "BOOM! BOMB EXPLODED");
             uint8_t row = 2;
@@ -4549,7 +4623,7 @@ static uint32_t talk_beep_countdown_ms(uint32_t now_ms)
 // station (fastest on it) and is off out of range
 static bool talk_lamp_on(uint32_t now_ms)
 {
-    if (talk.phase != TalkPhase::PLAYING || talk.next_module_ms != 0 ||
+    if (talk.phase != TalkPhase::PLAYING || talk_showing_message() ||
         talk.modules[talk.current].type != TalkModuleType::RADIO) {
         return talk.indicator_lit;
     }
@@ -4591,7 +4665,11 @@ static void update_talk_sound(uint32_t now_ms, bool in_menu)
             if (buzzer.pattern == BeepPattern::DEFUSED || buzzer.pattern == BeepPattern::SAFE_WRONG) {
                 return; // Let it finish
             }
-            if (talk.modules[talk.current].type == TalkModuleType::RADIO && talk.next_module_ms == 0) {
+            if (talk.modules[talk.current].type == TalkModuleType::RADIO && talk_showing_message()) {
+                stop_buzzer(); // No Morse behind a message
+                break;
+            }
+            if (talk.modules[talk.current].type == TalkModuleType::RADIO) {
                 // Radio: the bomb beeps are muted. The station's Morse is heard within
                 // RADIO_MORSE_RANGE_STEPS and fades exponentially: the ear-safe level only on the station.
                 const uint8_t distance = radio_distance(talk.modules[talk.current].radio);
@@ -4862,7 +4940,8 @@ int main() {
         const bool talk_enter = !menu_active && talk_playing && btn_pressed[BUTTON_ENTER];
 
         // Enter is ignored while the bomb is armed: leaving to the menu would lose the bomb screen
-        if (btn_pressed[BUTTON_ENTER] && !bomb_armed && !talk_playing) {
+        const bool talk_end_message = active_mode == GameMode::TALK && talk_showing_end_message(now_ms); // Can't skip it
+        if (btn_pressed[BUTTON_ENTER] && !bomb_armed && !talk_playing && !talk_end_message) {
             if (!menu_active) {
                 // Return to the menu the game was started from, with START GAME selected
                 menu_active = true;
