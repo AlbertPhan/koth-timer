@@ -30,7 +30,7 @@ The bomb screen shows several types of horizontal wires on it.
 | Dashed | short dashes with gaps `── ── ──` |
 | Dotted | single dots `· · · · ·` |
 | Wavy | a smooth sinewave `∿∿∿∿∿` |
-| Sawtooth | ramps that rise and drop straight down `/|/│/│` |
+| Triangle | a sharp zigzag `/\/\/\/\` |
 
 ### 3 wires
 1. If there are no dashed wires and an even number of LEDs is lit on the LED bar, cut the second wire.
@@ -41,12 +41,12 @@ The bomb screen shows several types of horizontal wires on it.
 ### 4 wires
 1. If there is more than one dashed wire and an odd number of LEDs is lit on the LED bar, cut the last dashed wire.
 2. Otherwise, if the last wire is solid and there are no dashed wires, cut the first wire.
-3. Otherwise, if there is exactly one sawtooth wire, cut the first wire.
+3. Otherwise, if there is exactly one triangle wire, cut the first wire.
 4. Otherwise, if there is more than one solid wire and more than 8 LEDs are lit on the LED bar, cut the last wire.
 5. Otherwise, cut the second wire.
 
 ### 5 wires
-1. If the last wire is sawtooth and an odd number of LEDs is lit on the LED bar, cut the fourth wire.
+1. If the last wire is triangle and an odd number of LEDs is lit on the LED bar, cut the fourth wire.
 2. Otherwise, if there is exactly one dashed wire and more than one solid wire, cut the first wire.
 3. Otherwise, if there are no wavy wires and more than 8 LEDs are lit on the LED bar, cut the second wire.
 4. Otherwise, cut the first wire.
@@ -124,29 +124,22 @@ The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial n
 
 **Controls:** turn the knob to move the needle. **0** or **Enter** submits the position.
 
-**Step 1.** Find the dot pattern. Its position is your starting answer.
+**Step 1.** Find the pattern that matches **both** rows, then read its position from the column for the number of LEDs lit on the LED bar. The move on to step 2.
 
-| Top row | Bottom row | Position |
-|---|---|---|
-| ● ○ ● ○ | ○ ● ○ ● | 1 |
-| ● ● ○ ○ | ○ ○ ● ● | 2 |
-| ● ● ● ● | ○ ○ ○ ○ | 3 |
-| ● ○ ○ ● | ○ ● ● ○ | 4 |
-| ○ ● ● ○ | ● ● ● ● | 5 |
-| ● ● ● ○ | ○ ● ○ ○ | 6 |
-| ○ ○ ● ● | ● ○ ● ○ | 7 |
-| ● ○ ○ ○ | ● ● ○ ● | 8 |
+| Top row | Bottom row | 8 or fewer LEDs | More than 8 LEDs |
+|---|---|---|---|
+| ● ○ ● ○ | ○ ● ○ ● | 3 | 2 |
+| ● ● ○ ○ | ○ ○ ● ● | 5 | 7 |
+| ○ ● ● ○ | ● ○ ● ○ | 8 | 4 |
+| ● ○ ○ ● | ● ● ○ ○ | 1 | 6 |
+| ● ○ ● ○ | ○ ○ ● ● | 7 | 3 |
+| ● ● ○ ○ | ● ○ ● ○ | 4 | 8 |
+| ○ ● ● ○ | ● ● ○ ○ | 6 | 1 |
+| ● ○ ○ ● | ○ ● ○ ● | 2 | 5 |
 
-**Step 2.** Adjust the position from table above. Do each step that applies, in this order:
+**Step 2.** LAMP **lit**: add 1 to the position (8 becomes 1).
 
-1. LAMP **lit**: add 1 (8 becomes 1).
-2. **More than 8** LEDs lit: change to the opposite position on the dial:
-
-| Position | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
-|---|---|---|---|---|---|---|---|---|
-| **Opposite** | 5 | 6 | 7 | 8 | 1 | 2 | 3 | 4 |
-
-**Example:** pattern for position 6, LAMP lit, 10 LEDs lit: 6 → 7 → **3**. Turn to 3.
+**Example:** top row ● ● ○ ○, bottom row ● ○ ● ○, 10 LEDs lit, LAMP lit: 8 → **1**. Turn to 1. (Check both rows: each row on its own matches two patterns.)
 
 <div style="page-break-before: always; break-before: page;"></div>
 

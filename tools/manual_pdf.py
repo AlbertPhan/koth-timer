@@ -109,13 +109,23 @@ def main():
         lines = f.read().replace('\r\n', '\n').split('\n')
     page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>TALK &amp; DEFUSE Manual</title><style>'
             + css + '</style></head><body>' + markdown_to_html(lines) + '</body></html>')
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         html_path = os.path.join(tmp, "MANUAL.html")
         with open(html_path, 'w', encoding='utf-8') as f:
             f.write(page)
+        # A profile of its own: without one, a browser that is already open takes the job over and
+        # the command exits without printing anything. Print to the temp folder, then copy it over.
+        pdf_path = os.path.join(tmp, "MANUAL.pdf")
         subprocess.run([find_browser(), "--headless=new", "--disable-gpu", "--no-pdf-header-footer",
-                        "--print-to-pdf=" + OUTPUT, "file:///" + html_path.replace(os.sep, "/")],
+                        "--user-data-dir=" + os.path.join(tmp, "profile"),
+                        "--print-to-pdf=" + pdf_path, "file:///" + html_path.replace(os.sep, "/")],
                        check=True, capture_output=True)
+        if not os.path.isfile(pdf_path) or os.path.getsize(pdf_path) == 0:
+            sys.exit("The browser did not write a PDF")
+        try:
+            shutil.copyfile(pdf_path, OUTPUT)
+        except PermissionError:
+            sys.exit("Could not replace " + OUTPUT + ": it is open somewhere (a PDF viewer, or another computer if it is on a network share). Close it and run again")
     print("Wrote", OUTPUT)
 
 

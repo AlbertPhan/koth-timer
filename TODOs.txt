@@ -184,9 +184,9 @@ General game changes
 [x] Remove faster beeping in 3 strikes mode.
 [x] 1 beep every 5 seconds instead
 [x] have the safe ear level volume adjustable and louder by default (40%). In a noisy environment it is hard to hear.
-[] change sawtooth wave to triangle wave in wires module
-[] the tap on the button requires too long of a press, some players tapped too quickly. Reduce the min pressed threshold.
-[] Change the dial module rules to have 2 tables, one if there is more than 8 and one if there is 8 or less. Make the numbers random, not just opposite of the dial.
+[x] change sawtooth wave to triangle wave in wires module
+[x] the tap on the button requires too long of a press, some players tapped too quickly. Reduce the min pressed threshold.
+[x] Change the dial module rules to have 2 tables, one if there is more than 8 and one if there is 8 or less. Make the numbers random, not just opposite of the dial.
 
 
 System Settings

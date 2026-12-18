@@ -188,7 +188,7 @@ extern "C" {
 #define TALK_SELECT_BLINK_MS 300     // Blink rate of the selection box
 #define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
 #define TALK_BUTTON_TAP_MS 500       // Button released before this = a tap; held longer = a hold (circles light up)
-#define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read the same this long before a press or release counts
+#define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read up this long before a release counts (a press counts at once)
 #define TALK_CODE_LENGTH 4           // Code module: digits in the code
 #define TALK_CODE_WRONG_MS 1000      // Code module: how long a wrong code shows before the input clears
 #define RADIO_FREQ_MIN 13870         // Radio module: band in 0.01 MHz (138.70-141.30 MHz)...
@@ -3074,7 +3074,7 @@ enum WireType
     WIRE_DASHED,
     WIRE_DOTTED,
     WIRE_WAVY,     // Sine wave
-    WIRE_SAWTOOTH,
+    WIRE_TRIANGLE,
     WIRE_TYPE_COUNT
 };
 
@@ -3110,9 +3110,11 @@ struct ButtonModule
     bool hold_needed = false;  // false = press and immediately release
     uint8_t rule = 0;          // Which rule applied (1-based, for the serial log)
     bool wait_for_up = true;   // Ignore a press that was already down when the module appeared
-    bool raw_down = false;     // Debounce: last raw reading and when it changed
-    uint32_t raw_changed_ms = 0;
-    bool stable_down = false;  // Debounced button state
+    bool raw_down = false;     // Last raw reading
+    bool stable_down = false;  // Debounced button state: down at the first down reading, up once it has read up for TALK_BUTTON_DEBOUNCE_MS
+    bool up_pending = false;   // Read up while stable_down: release not confirmed yet
+    uint32_t up_ms = 0;        // First up reading (the release time)
+    char up_timer[16] = {};    // Timer the defuser saw at up_ms
     bool down = false;
     uint32_t down_ms = 0;
     uint8_t lit = 0;           // Circles lit during a hold (0 until it becomes a hold)
@@ -3130,21 +3132,27 @@ struct CodeModule
     uint32_t wrong_until_ms = 0;    // Set by code_update when a wrong code is first seen
 };
 
-// Dial module: a pattern of 8 dots (2 rows of 4) gives a dial position 1-8, adjusted by the
-// indicators. The defuser turns the knob to it and submits with 0 or Enter.
+// Dial module: a pattern of 8 dots (2 rows of 4) gives a dial position 1-8 from one of two tables
+// (picked by the LED bar), then +1 if the LAMP is lit. The defuser turns the knob to it and submits
+// with 0 or Enter.
 #define DIAL_POSITIONS 8
-// Dot patterns, one per position (index 0 = position 1). High nibble = top row, low nibble = bottom
-// row, leftmost dot = highest bit. Keep in step with MANUAL.md.
+// Dot patterns, in the manual's table order. High nibble = top row, low nibble = bottom row,
+// leftmost dot = highest bit. Every top row and every bottom row is used by two patterns, so both
+// rows are needed to tell them apart. Keep in step with MANUAL.md.
 static const uint8_t dial_patterns[DIAL_POSITIONS] = {
-    0xA5, // 1: top 1010, bottom 0101
-    0xC3, // 2: top 1100, bottom 0011
-    0xF0, // 3: top 1111, bottom 0000
-    0x96, // 4: top 1001, bottom 0110
-    0x6F, // 5: top 0110, bottom 1111
-    0xE4, // 6: top 1110, bottom 0100
-    0x3A, // 7: top 0011, bottom 1010
-    0x8D, // 8: top 1000, bottom 1101
+    0xA5, // top 1010, bottom 0101
+    0xC3, // top 1100, bottom 0011
+    0x6A, // top 0110, bottom 1010
+    0x9C, // top 1001, bottom 1100
+    0xA3, // top 1010, bottom 0011
+    0xCA, // top 1100, bottom 1010
+    0x6C, // top 0110, bottom 1100
+    0x95, // top 1001, bottom 0101
 };
+// Position for each pattern: 8 or fewer LEDs lit / more than 8. Each column uses every position once,
+// and the two columns differ on every row. Keep in step with MANUAL.md.
+static const uint8_t dial_position_low[DIAL_POSITIONS]  = {3, 5, 8, 1, 7, 4, 6, 2};
+static const uint8_t dial_position_high[DIAL_POSITIONS] = {2, 7, 4, 6, 3, 8, 1, 5};
 
 struct DialModule
 {
@@ -3252,7 +3260,7 @@ static uint8_t wires_solve(const WiresModule& m, uint8_t bar_count, uint8_t* rul
     const uint8_t dashed = wires_count_type(m, WIRE_DASHED);
     const uint8_t dotted = wires_count_type(m, WIRE_DOTTED);
     const uint8_t wavy = wires_count_type(m, WIRE_WAVY);
-    const uint8_t sawtooth = wires_count_type(m, WIRE_SAWTOOTH);
+    const uint8_t triangle = wires_count_type(m, WIRE_TRIANGLE);
     *bar_checked = false;
 
     switch (m.count) {
@@ -3273,14 +3281,14 @@ static uint8_t wires_solve(const WiresModule& m, uint8_t bar_count, uint8_t* rul
                 if (bar_odd)             { *rule = 1; return wires_last_of_type(m, WIRE_DASHED); }
             }
             if (last_type == WIRE_SOLID && dashed == 0) { *rule = 2; return 0; }
-            if (sawtooth == 1)           { *rule = 3; return 0; }
+            if (triangle == 1)           { *rule = 3; return 0; }
             if (solid > 1) {
                 *bar_checked = true;
                 if (bar_high)            { *rule = 4; return last; }
             }
             *rule = 5; return 1;
         case 5:
-            if (last_type == WIRE_SAWTOOTH) {
+            if (last_type == WIRE_TRIANGLE) {
                 *bar_checked = true;
                 if (bar_odd)             { *rule = 1; return 3; }
             }
@@ -3315,11 +3323,11 @@ static const char* const wire_rule_text[4][5] = {
     { // 4 wires
         "more than one dashed wire and LED bar odd -> cut the last dashed wire",
         "last wire is solid and no dashed wires -> cut the first wire",
-        "exactly one sawtooth wire -> cut the first wire",
+        "exactly one triangle wire -> cut the first wire",
         "more than one solid wire and more than 8 LEDs lit -> cut the last wire",
         "otherwise -> cut the second wire" },
     { // 5 wires
-        "last wire is sawtooth and LED bar odd -> cut the fourth wire",
+        "last wire is triangle and LED bar odd -> cut the fourth wire",
         "exactly one dashed wire and more than one solid wire -> cut the first wire",
         "no wavy wires and more than 8 LEDs lit -> cut the second wire",
         "otherwise -> cut the first wire",
@@ -3492,12 +3500,9 @@ static void generate_code(CodeModule& m, bool green_lit, uint8_t bar_count)
 // The manual's dial rules: pattern -> position, then adjust in order. Keep in step with MANUAL.md.
 static uint8_t dial_solve(uint8_t pattern, bool lamp_lit, uint8_t bar_count)
 {
-    uint8_t position = pattern + 1;
+    uint8_t position = bar_count > TALK_BAR_HIGH ? dial_position_high[pattern] : dial_position_low[pattern];
     if (lamp_lit) {
-        position = position % DIAL_POSITIONS + 1;                       // One position clockwise (8 -> 1)
-    }
-    if (bar_count > TALK_BAR_HIGH) {
-        position = (position + DIAL_POSITIONS / 2 - 1) % DIAL_POSITIONS + 1; // Opposite position (+4)
+        position = position % DIAL_POSITIONS + 1; // One position clockwise (8 -> 1)
     }
     return position;
 }
@@ -3570,7 +3575,7 @@ static void talk_generate_module(TalkModule& module, TalkModuleType type)
 }
 
 // ----- Serial log: every line starts with [TALK] and the game time -----
-static const char* const wire_names[WIRE_TYPE_COUNT] = {"SOLID", "DASHED", "DOTTED", "WAVY", "SAWTOOTH"};
+static const char* const wire_names[WIRE_TYPE_COUNT] = {"SOLID", "DASHED", "DOTTED", "WAVY", "TRIANGLE"};
 
 // "M:SS.t"
 static void format_minutes_tenths(char* buffer, size_t size, uint32_t ms)
@@ -3607,10 +3612,10 @@ static void talk_log_module(uint32_t now_ms)
                 printf(" %d %s ", i + 1, wire_names[m.types[i]]);
             }
             printf("\n");
-            printf("[TALK]   counts: solid %d, dashed %d, dotted %d, wavy %d, sawtooth %d; bar %d (%s, %s 8)\n",
+            printf("[TALK]   counts: solid %d, dashed %d, dotted %d, wavy %d, triangle %d; bar %d (%s, %s 8)\n",
                    wires_count_type(m, WIRE_SOLID), wires_count_type(m, WIRE_DASHED),
                    wires_count_type(m, WIRE_DOTTED), wires_count_type(m, WIRE_WAVY),
-                   wires_count_type(m, WIRE_SAWTOOTH), talk.bar_count, talk.bar_count % 2u ? "odd" : "even",
+                   wires_count_type(m, WIRE_TRIANGLE), talk.bar_count, talk.bar_count % 2u ? "odd" : "even",
                    talk.bar_count > TALK_BAR_HIGH ? ">" : "<=");
             printf("[TALK]   rule %d: %s -> CUT WIRE %d (LED bar %s)\n", m.rule,
                    wire_rule_text[m.count - WIRES_MIN][m.rule - 1], m.solution + 1,
@@ -3657,11 +3662,11 @@ static void talk_log_module(uint32_t now_ms)
                 rows[1][i] = (bits & (0x08 >> i)) ? 'O' : '.';
             }
             rows[0][4] = rows[1][4] = '\0';
-            talk_log(now_ms, "Module %d/%d DIAL pattern top %s bottom %s -> position %d",
-                     talk.current + 1, talk.module_count, rows[0], rows[1], m.pattern + 1);
-            printf("[TALK]   LAMP %s%s, bar %d (%s 8)%s\n", talk.indicator_lit ? "lit" : "unlit",
-                   talk.indicator_lit ? " (+1)" : "", talk.bar_count, talk.bar_count > TALK_BAR_HIGH ? ">" : "<=",
-                   talk.bar_count > TALK_BAR_HIGH ? " (opposite)" : "");
+            const bool high = talk.bar_count > TALK_BAR_HIGH;
+            talk_log(now_ms, "Module %d/%d DIAL pattern top %s bottom %s (row %d) -> position %d (bar %d, %s 8)",
+                     talk.current + 1, talk.module_count, rows[0], rows[1], m.pattern + 1,
+                     high ? dial_position_high[m.pattern] : dial_position_low[m.pattern], talk.bar_count, high ? ">" : "<=");
+            printf("[TALK]   LAMP %s%s\n", talk.indicator_lit ? "lit" : "unlit", talk.indicator_lit ? " (+1)" : "");
             printf("[TALK]   -> TURN TO %d (knob starts at %d)\n", m.answer, m.position);
             break;
         }
@@ -4009,14 +4014,28 @@ static TalkKeyResult talk_module_key(TalkModule& module, char key)
 // a hold must be released when the timer shows the digit for the number of lit circles.
 static TalkKeyResult button_update(ButtonModule& m, uint32_t now_ms, bool raw_down)
 {
-    // Debounce: Enter is read straight from its pin, and contact bounce on a release looked like a
-    // second, very short press (a tap), which counted as an extra mistake on hold buttons
-    if (raw_down != m.raw_down) {
-        m.raw_down = raw_down;
-        m.raw_changed_ms = now_ms;
-    }
-    if (now_ms - m.raw_changed_ms >= TALK_BUTTON_DEBOUNCE_MS) {
-        m.stable_down = m.raw_down;
+    // A press counts at its first down reading: the loop is slow (it redraws the screen), so waiting
+    // for a second reading lost quick taps. A release must read up for TALK_BUTTON_DEBOUNCE_MS, since
+    // contact bounce on a release looked like a second, very short press (an extra mistake on hold
+    // buttons). The release is timed, and the timer read, at the first up reading.
+    m.raw_down = raw_down;
+    if (raw_down) {
+        m.stable_down = true;
+        m.up_pending = false;
+    } else if (m.stable_down) {
+        if (!m.up_pending) {
+            m.up_pending = true;
+            m.up_ms = now_ms;
+            if (talk.shown_timer[0] != '\0') {
+                snprintf(m.up_timer, sizeof(m.up_timer), "%s", talk.shown_timer);
+            } else {
+                talk_timer_text(m.up_timer, sizeof(m.up_timer), now_ms);
+            }
+        }
+        if (now_ms - m.up_ms >= TALK_BUTTON_DEBOUNCE_MS) {
+            m.stable_down = false;
+            m.up_pending = false;
+        }
     }
     const bool button_down = m.stable_down;
 
@@ -4034,7 +4053,7 @@ static TalkKeyResult button_update(ButtonModule& m, uint32_t now_ms, bool raw_do
             m.down_ms = now_ms;
             m.lit = 0;
             talk_log(now_ms, "button pressed");
-        } else if (m.lit == 0 && now_ms - m.down_ms >= TALK_BUTTON_TAP_MS) {
+        } else if (m.lit == 0 && !m.up_pending && now_ms - m.down_ms >= TALK_BUTTON_TAP_MS) {
             if (!m.hold_needed) {
                 // Needed a tap: holding past the tap time is a mistake straight away
                 m.down = false;
@@ -4055,17 +4074,12 @@ static TalkKeyResult button_update(ButtonModule& m, uint32_t now_ms, bool raw_do
 
     // Released
     m.down = false;
-    const uint32_t held_ms = now_ms - m.down_ms;
+    const uint32_t held_ms = m.up_ms - m.down_ms;
     const bool was_hold = m.lit != 0;
     const uint8_t lit = m.lit;
     m.lit = 0;
-    // Judge the timer the defuser was looking at (last frame), not one ticked over since
-    char timer[16];
-    if (talk.shown_timer[0] != '\0') {
-        snprintf(timer, sizeof(timer), "%s", talk.shown_timer);
-    } else {
-        talk_timer_text(timer, sizeof(timer), now_ms);
-    }
+    // Judge the timer the defuser was looking at when they let go, not one ticked over since
+    const char* timer = m.up_timer;
 
     bool correct;
     if (!m.hold_needed) {
@@ -4156,10 +4170,11 @@ static void update_talk(uint32_t now_ms, char key, bool button_down)
 // Vertical offset of a wire's line at step x along it (dashed/dotted gaps are handled by the caller)
 static int8_t wire_offset(uint8_t type, uint8_t x)
 {
-    static const int8_t sine[12] = {0, 1, 2, 2, 2, 1, 0, -1, -2, -2, -2, -1}; // Period 12 px, +/-2 px
+    static const int8_t sine[12] = {0, 1, 2, 2, 2, 1, 0, -1, -2, -2, -2, -1}; // Period 12 px, +/-2 px, round tops
+    static const int8_t triangle[6] = {3, 1, -1, -3, -1, 1};                  // Period 6 px, +/-3 px, sharp points
     switch (type) {
         case WIRE_WAVY:     return sine[x % 12];
-        case WIRE_SAWTOOTH: return (int8_t) (2 - (x % 8) * 5 / 8); // Ramps up 4 px over 8 px, then drops
+        case WIRE_TRIANGLE: return triangle[x % 6];
         default:            return 0;
     }
 }
@@ -4198,7 +4213,7 @@ static void draw_wires(const WiresModule& m, uint32_t now_ms, bool show_selectio
             // Cut ends droop by a pixel
             const uint8_t droop = (cut && (x == cut_start_x - 1 || x == cut_end_x + 1)) ? 1 : 0;
             const int16_t pixel_y = y + wire_offset(type, step) + droop;
-            // Join big steps (the sawtooth's drop) with a vertical line
+            // Join steep steps (the triangle's slopes) with a vertical line
             if (previous_y >= 0 && (pixel_y - previous_y > 1 || previous_y - pixel_y > 1)) {
                 display.draw_fast_vline((uint8_t) std::min(previous_y, pixel_y), (uint8_t) std::max(previous_y, pixel_y), x);
             } else {
@@ -4913,7 +4928,7 @@ int main() {
         }
         if (!menu_active && active_mode == GameMode::TALK) {
             update_talk(now_ms, numpad_key != 0 ? numpad_key : (talk_enter ? 'E' : 0),
-                        btn_active[BUTTON_ENTER] || (numpad_held & numpad_key_bit('0')) != 0);
+                        btn_active[BUTTON_ENTER] || (numpad_raw_last & numpad_key_bit('0')) != 0); // Raw: quick taps count
         }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {
