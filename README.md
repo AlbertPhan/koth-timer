@@ -22,7 +22,9 @@ Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It r
 
 - **Knob**: on a menu item that has a value, turning the knob changes it directly (the value blinks while the knob controls it).
 - **`*` / `#`**: move up / down in menus.
-- **Enter** or **`0`**: select. `0` acts as Enter except where digits are typed (code entry, safe picking).
+- **Enter**: select, and confirm in games. `0` is only ever a digit (or Safe Pick's TRY key).
+
+Menus show no controls line: the controls are marked on the box.
 
 ## Game modes
 
@@ -59,7 +61,6 @@ Menu-editable settings are a `configured_*` variable plus a `MenuValue` entry in
 3. Build a `MenuItem` array and `MenuScreen` for it, and add it to `main_menu_items`.
 4. In the `ACTION` handler, set `active_mode` and a start-request flag for your START item.
 5. Write the game's state (a struct with a phase enum) and its `start_`, `update_`, `draw_`, LED render and sound functions, then call them from the main loop alongside the existing modes (search for `GameMode::SAFE` to find each spot).
-6. If the mode uses digit keys, add it to `numpad_digits_in_use` so `0` isn't treated as Enter.
 
 ## Talk & Defuse manual
 

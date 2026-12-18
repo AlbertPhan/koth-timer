@@ -17,7 +17,7 @@ Some disarming instructions will change based on the bomb indicators. These indi
 
 The bomb screen shows several types of horizontal wires on it.
 
-**Controls:** `*` and `#` move the selection box up and down. **0** or **Enter** cuts the selected wire.
+**Controls:** `*` and `#` move the selection box up and down. **Enter** cuts the selected wire.
 
 - A wire module can have 3-6 horizontal wires on it.
 - Only **one** wire needs to be cut to disarm the module.
@@ -63,7 +63,7 @@ The bomb screen shows several types of horizontal wires on it.
 
 The bomb screen shows one big round button with a word on it, and 4 small circles stacked vertically on its right.
 
-**Controls:** **0** or **Enter** presses the button.
+**Controls:** **Enter** is the button.
 
 Go down the rules in order and follow the **first** one that is true.
 
@@ -122,7 +122,7 @@ Type **8185**.
 
 The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**.
 
-**Controls:** turn the knob to move the needle. **0** or **Enter** submits the position.
+**Controls:** turn the knob to move the needle. **Enter** submits the position.
 
 **Step 1.** Find the pattern that matches **both** rows, then read its position from the column for the number of LEDs lit on the LED bar. The move on to step 2.
 
@@ -147,7 +147,7 @@ The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial n
 
 The bomb shows a **radio tuning scale** with a needle, and the frequency below it in Mhz
 
-**Controls:** turn the knob to tune. **0** or **Enter** locks in the frequency shown.
+**Controls:** turn the knob to tune. **Enter** locks in the frequency shown.
 
 The **LAMP** is used by the radio during this module: ignore it as an indicator here.
 

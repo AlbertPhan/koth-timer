@@ -189,7 +189,7 @@ extern "C" {
 #define TALK_SELECT_BLINK_MS 300     // Blink rate of the selection box
 #define TALK_GENERATE_ATTEMPTS 300   // Tries to build wires that trigger the chosen rule
 #define TALK_BUTTON_TAP_MS 500       // Button released before this = a tap; held longer = a hold (circles light up)
-#define TALK_BUTTON_DEBOUNCE_MS 30   // Enter/0 must read up this long before a release counts (a press counts at once)
+#define TALK_BUTTON_DEBOUNCE_MS 30   // Enter must read up this long before a release counts (a press counts at once)
 #define TALK_CODE_LENGTH 4           // Code module: digits in the code
 #define TALK_CODE_WRONG_MS 1000      // Code module: how long a wrong code shows before the input clears
 #define RADIO_FREQ_MIN 13870         // Radio module: band in 0.01 MHz (138.70-141.30 MHz)...
@@ -833,15 +833,6 @@ static uint8_t controls_line_y()
     return DISPLAY_HEIGHT - display.get_font_height();
 }
 
-// Small filled triangle, 7 px wide and 4 px tall, centred on center_x
-static void draw_arrow(uint8_t center_x, uint8_t y, bool up)
-{
-    for (uint8_t row = 0; row < 4; row++) {
-        uint8_t half_width = up ? row : 3 - row;
-        display.draw_fast_hline(center_x - half_width, center_x + half_width, y + 1 + row);
-    }
-}
-
 // Show a message, then reboot into the USB bootloader (does not return)
 static void enter_bootloader()
 {
@@ -860,22 +851,8 @@ static void draw_controls_text(const char* text)
     display.print(text);
 }
 
-// "*:^ 0:ENTER #:v" with drawn arrows (8 px per character)
-static void draw_menu_controls()
-{
-    uint8_t y = controls_line_y();
-    display.set_cursor(0, y);
-    display.print("*:");
-    draw_arrow(19, y, true);
-    display.set_cursor(32, y);
-    display.print("0:ENTER");
-    display.set_cursor(96, y);
-    display.print("#:");
-    draw_arrow(115, y, false);
-}
-
-// Menu list scrolling: the title and controls lines leave 6 rows for items
-#define MENU_VISIBLE_ROWS 6
+// Menu list scrolling: the title line leaves 7 rows for items (the controls are on the box)
+#define MENU_VISIBLE_ROWS 7
 static uint8_t menu_scroll_top = 0; // Index of the first visible item
 
 // 1 px scrollbar on the right edge over the item rows: dotted track, solid thumb.
@@ -903,7 +880,7 @@ void draw_menu()
         display.print("GREEN LED TEST\n\r\n\r");
         display.print("BLINKING\n\r");
         display.print(led_on ? "LED: ON" : "LED: OFF");
-        draw_controls_text("0/ENTER: EXIT");
+        draw_controls_text("ENTER: EXIT");
         return;
     }
 
@@ -926,7 +903,7 @@ void draw_menu()
         display.print("LAST:");
         display.print(last);
         display.print_num(" CNT:%d\n\r", numpad_test_press_count);
-        draw_controls_text("ENTER TO EXIT"); // 0 is being tested, so only the button exits
+        draw_controls_text("ENTER: EXIT");
         return;
     }
 
@@ -945,7 +922,7 @@ void draw_menu()
             }
             display.print("\n\r");
         }
-        draw_controls_text("*#:MODE 0:EXIT");
+        draw_controls_text("*#:MODE ENT:EXIT");
         return;
     }
 
@@ -959,7 +936,7 @@ void draw_menu()
             print_setting_value(*setting);
             display.print("\n\r");
         }
-        draw_controls_text("0/ENTER: SAVE");
+        draw_controls_text("ENTER: SAVE");
         return;
     }
 
@@ -1007,8 +984,6 @@ void draw_menu()
     if (item_count > MENU_VISIBLE_ROWS) {
         draw_menu_scrollbar(item_count);
     }
-
-    draw_menu_controls();
 }
 
 // Moves the cursor to the next item (down the screen), wrapping to the top.
@@ -2492,14 +2467,14 @@ static void draw_bomb(uint32_t now_ms)
                      (unsigned long) (taken_ms / 1000u),
                      (unsigned long) (taken_ms % 1000u));
             display.print(line);
-            draw_controls_text("0/ENTER: MENU");
+            draw_controls_text("ENTER: MENU");
             break;
         }
 
         case BombPhase::EXPLODED:
             display.print("BOOM!\n\r\n\r");
             display.print("BOMB EXPLODED");
-            draw_controls_text("0/ENTER: MENU");
+            draw_controls_text("ENTER: MENU");
             break;
     }
 }
@@ -2593,7 +2568,7 @@ static void draw_koth_debug(uint32_t now_ms)
     print_line("LEFT: %lu.%lus", (unsigned long) (left_ms / 1000u), (unsigned long) (left_ms % 1000u / 100u));
     print_line("OT FLIPS:%u BZ:%d", game.overtime_flips, buzzer.on ? 1 : 0);
     print_line("WINNER: %s", winner_names[(int) game.winner]);
-    draw_controls_text("0/ENTER: MENU");
+    draw_controls_text("ENTER: MENU");
 }
 
 // LED test: the first led_test_count LEDs (from LED 0, the bottom) in the chosen colour and brightness
@@ -3037,7 +3012,7 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
 //   Enter is locked while the bomb is live; modules get it as key 'E' (for future modules).
 //
 //   To add a module type: add it to TalkModuleType, give TalkModule its state, then add a case to
-//   talk_generate_module, talk_module_key (key presses) or talk_module_update (held Enter/0),
+//   talk_generate_module, talk_module_key (key presses) or talk_module_update (held Enter),
 //   talk_draw_module, talk_module_action, talk_log_module and talk_log_key.
 // ---------------------------------------------------------------------------
 
@@ -3135,7 +3110,7 @@ struct CodeModule
 
 // Dial module: a pattern of 8 dots (2 rows of 4) gives a dial position 1-8 from one of two tables
 // (picked by the LED bar), then +1 if the LAMP is lit. The defuser turns the knob to it and submits
-// with 0 or Enter.
+// with Enter.
 #define DIAL_POSITIONS 8
 // Dot patterns, in the manual's table order. High nibble = top row, low nibble = bottom row,
 // leftmost dot = highest bit. Every top row and every bottom row is used by two patterns, so both
@@ -3852,7 +3827,7 @@ static void talk_log_key(uint32_t now_ms, const TalkModule& module, char key, Ta
             const uint8_t wire = m.selected;
             if (key == '*' || key == '#') {
                 talk_log(now_ms, "select wire %d (%s)", wire + 1, wire_names[m.types[wire]]);
-            } else if ((key == '0' || key == 'E') && result == TalkKeyResult::NONE) {
+            } else if (key == 'E' && result == TalkKeyResult::NONE) {
                 talk_log(now_ms, "wire %d already cut", wire + 1);
             } else if (result == TalkKeyResult::SOLVED) {
                 talk_log(now_ms, "CUT wire %d (%s): CORRECT, module %d/%d done", wire + 1,
@@ -3921,8 +3896,7 @@ static TalkKeyResult wires_key(WiresModule& m, char key)
         case '#':
             m.selected = m.selected + 1 >= m.count ? 0 : m.selected + 1;
             break;
-        case '0':
-        case 'E': // Enter cuts too
+        case 'E': // Enter cuts
             if (m.cut_mask & (1u << m.selected)) {
                 break; // Already cut
             }
@@ -3975,7 +3949,7 @@ static void code_update(CodeModule& m, uint32_t now_ms)
 
 static TalkKeyResult dial_key(DialModule& m, char key)
 {
-    if ((key != '0' && key != 'E') || m.position == 0) {
+    if (key != 'E' || m.position == 0) {
         return TalkKeyResult::NONE;
     }
     return m.position == m.answer ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
@@ -3993,7 +3967,7 @@ static void dial_update(DialModule& m, uint32_t now_ms)
 
 static TalkKeyResult radio_key(RadioModule& m, char key)
 {
-    if (key != '0' && key != 'E') {
+    if (key != 'E') {
         return TalkKeyResult::NONE;
     }
     return m.step == m.answer ? TalkKeyResult::SOLVED : TalkKeyResult::MISTAKE;
@@ -4027,7 +4001,7 @@ static TalkKeyResult talk_module_key(TalkModule& module, char key)
     return TalkKeyResult::NONE;
 }
 
-// button_down: Enter or 0 is held. Judged on release: a tap must be shorter than TALK_BUTTON_TAP_MS;
+// button_down: Enter is held. Judged on release: a tap must be shorter than TALK_BUTTON_TAP_MS;
 // a hold must be released when the timer shows the digit for the number of lit circles.
 static TalkKeyResult button_update(ButtonModule& m, uint32_t now_ms, bool raw_down)
 {
@@ -4128,7 +4102,7 @@ static TalkKeyResult talk_module_update(TalkModule& module, uint32_t now_ms, boo
     return TalkKeyResult::NONE;
 }
 
-// key: numpad key pressed this loop, 'E' for Enter, or 0. button_down: Enter or 0 is held.
+// key: numpad key pressed this loop, 'E' for Enter, or 0. button_down: Enter is held.
 static void update_talk(uint32_t now_ms, char key, bool button_down)
 {
     if (talk.phase != TalkPhase::PLAYING) {
@@ -4420,14 +4394,14 @@ static void talk_draw_module(const TalkModule& module, uint32_t now_ms, bool sho
 static const char* talk_module_action(const TalkModule& module)
 {
     switch (module.type) {
-        case TalkModuleType::WIRES: return "0/E: CUT";
-        case TalkModuleType::BUTTON: return "0:PRESS";
+        case TalkModuleType::WIRES: return "E: CUT";
+        case TalkModuleType::BUTTON: return "E: PRESS";
         case TalkModuleType::CODE: return "0-9: TYPE";
-        case TalkModuleType::DIAL: return "0:SUBMIT";
-        case TalkModuleType::RADIO: return "0/E: LOCK";
+        case TalkModuleType::DIAL: return "E: SUBMIT";
+        case TalkModuleType::RADIO: return "E: LOCK";
         case TalkModuleType::COUNT: break;
     }
-    return "0:ENTER";
+    return "E: ENTER";
 }
 
 // The full-screen "BOMB DEFUSED!" / "BOOM!" is showing (Enter can't leave the end screen yet)
@@ -4533,17 +4507,12 @@ static void draw_talk(uint32_t now_ms)
                 display.print("STAR: UP"); // The font's * is only 1 px wide
                 display.set_cursor(x, 8 * line_height);
                 display.print("#:DOWN");
-            } else if (module.type == TalkModuleType::BUTTON) {
-                display.set_cursor(x, 8 * line_height);
-                display.print("E: PRESS"); // Enter works as the button too
             } else if (module.type == TalkModuleType::CODE) {
                 display.set_cursor(x, 8 * line_height);
                 display.print("STAR: CLR");
             } else if (module.type == TalkModuleType::DIAL) {
-                display.set_cursor(x, 7 * line_height);
-                display.print("KNOB: TURN");
                 display.set_cursor(x, 8 * line_height);
-                display.print("E: SUBMIT");
+                display.print("KNOB: TURN");
             } else if (module.type == TalkModuleType::RADIO) {
                 display.set_cursor(x, 8 * line_height);
                 display.print("KNOB: TUNE");
@@ -4911,21 +4880,8 @@ int main() {
         const bool bomb_armed = (active_mode == GameMode::BOMB || active_mode == GameMode::COMBO) &&
                                 bomb.phase == BombPhase::ARMED;
 
-        // Numpad 0 works as Enter, except where the digits are being used
-        // (numpad test screen, typing the bomb code)
-        const bool bomb_code_entry = active_mode == GameMode::BOMB &&
-            (bomb.phase == BombPhase::ARMING || bomb.phase == BombPhase::ARMED);
-        const bool safe_game = active_mode == GameMode::SAFE && safe.phase != SafePhase::IDLE; // 0 tries a number; only Enter leaves
-        const bool combo_game = active_mode == GameMode::COMBO && bomb.phase == BombPhase::ARMED; // 0 tries / types
-        const bool talk_game = active_mode == GameMode::TALK && talk.phase != TalkPhase::IDLE; // 0 cuts; only Enter leaves the end screen
+        // Only the Enter button confirms: numpad 0 is always just a digit
         const bool talk_playing = active_mode == GameMode::TALK && talk.phase == TalkPhase::PLAYING;
-        const bool numpad_digits_in_use = (menu_active && numpad_test_active) ||
-                                          (!menu_active && (bomb_code_entry || safe_game || combo_game || talk_game));
-        const uint16_t zero_bit = numpad_key_bit('0');
-        if (!numpad_digits_in_use && (numpad_pressed & zero_bit)) {
-            btn_pressed[BUTTON_ENTER] = 1;
-            numpad_pressed &= ~zero_bit; // Consumed as Enter, so it can't also be typed this loop
-        }
 
         // Button Handling
         
@@ -5007,7 +4963,7 @@ int main() {
         }
         if (!menu_active && active_mode == GameMode::TALK) {
             update_talk(now_ms, numpad_key != 0 ? numpad_key : (talk_enter ? 'E' : 0),
-                        btn_active[BUTTON_ENTER] || (numpad_raw_last & numpad_key_bit('0')) != 0); // Raw: quick taps count
+                        btn_active[BUTTON_ENTER] != 0);
         }
         if (!menu_active) {
             if (active_mode == GameMode::BOMB) {

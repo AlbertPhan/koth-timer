@@ -179,8 +179,8 @@ Editing settings
 
 General game changes
 [x] Mistakes and Module completions should be more obvious. Aka clear the whole screen, then say the message.
-[] Perhaps controls should be removed from the screen and etched on the box instead. 
-[] Look into if 0 can be removed as the enter key in all cases.
+[x] Perhaps controls should be removed from the screen and etched on the box instead. 
+[x] Look into if 0 can be removed as the enter key in all cases.
 [x] Remove faster beeping in 3 strikes mode.
 [x] 1 beep every 5 seconds instead
 [x] have the safe ear level volume adjustable and louder by default (40%). In a noisy environment it is hard to hear.
