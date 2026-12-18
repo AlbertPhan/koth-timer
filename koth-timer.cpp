@@ -4873,7 +4873,11 @@ int main() {
         }
 
         numpad_scan();
-        if (numpad_pressed) {
+        // Key flash: Enter, plus the numpad keys that do something here. In the menus that's only
+        // * and # (the digits do nothing), except on the numpad test, where every key counts.
+        const uint16_t menu_nav_keys = numpad_key_bit('*') | numpad_key_bit('#');
+        const uint16_t flash_keys = (menu_active && !numpad_test_active) ? menu_nav_keys : 0xFFFFu;
+        if (btn_pressed[BUTTON_ENTER] || (numpad_pressed & flash_keys)) {
             indicator_key_flash_until_ms = now_ms + INDICATOR_KEY_FLASH_MS;
         }
 
