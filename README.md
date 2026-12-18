@@ -21,6 +21,7 @@ Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It r
 ## Controls
 
 - **Knob**: on a menu item that has a value, turning the knob changes it directly (the value blinks while the knob controls it).
+- **Numpad digits**: on a number value, type a new value and press **Enter** to save it. `*` deletes a digit (cancels when empty) and `#` cancels. Values are kept within the setting's range and rounded to its step (e.g. BOMB TIME 45 saves as 50).
 - **`*` / `#`**: move up / down in menus.
 - **Enter**: select, and confirm in games. `0` is only ever a digit (or Safe Pick's TRY key).
 

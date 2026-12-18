@@ -559,7 +559,6 @@ MenuScreen* current_menu_screen = &main_menu_screen;
 uint8_t current_menu_index = 0;
 
 bool menu_active = true; // Start in menu mode for now, can change later
-bool menu_editing = false;
 
 // Numpad test screen (System menu)
 bool numpad_test_active = false;
@@ -825,6 +824,45 @@ static void print_setting_value(const MenuValue& setting)
 }
 
 // ---------------------------------------------------------------------------
+// Typing a number into a menu value with the numpad
+// ---------------------------------------------------------------------------
+
+#define MENU_TYPED_MAX_DIGITS 5
+static bool menu_typing = false;                    // Digits are being typed into the hovered value
+static char menu_typed[MENU_TYPED_MAX_DIGITS + 1] = {};
+static uint8_t menu_typed_length = 0;
+
+// The number setting a menu item lets you type into, or nullptr (no value, a toggle, or named values)
+static const MenuValue* menu_number_setting(const MenuItem& item)
+{
+    if (item.item_type != EDIT_VALUE && item.item_type != ACTION) {
+        return nullptr;
+    }
+    const MenuValue* setting = menu_value(item.item_id);
+    return setting && !setting->labels ? setting : nullptr;
+}
+
+// Digits in a setting's maximum: the most that can be typed
+static uint8_t menu_max_digits(const MenuValue& setting)
+{
+    uint8_t digits = 1;
+    for (uint32_t v = setting.max; v >= 10; v /= 10) {
+        digits++;
+    }
+    return std::min<uint8_t>(digits, MENU_TYPED_MAX_DIGITS);
+}
+
+// Saves the typed number: clamped to the setting's range and snapped to the nearest step
+static void menu_apply_typed(const MenuValue& setting)
+{
+    uint32_t value = (uint32_t) atoi(menu_typed);
+    value = std::clamp<uint32_t>(value, setting.min, setting.max);
+    value = setting.min + (value - setting.min + setting.step / 2) / setting.step * setting.step;
+    *setting.value = std::min<uint32_t>(value, setting.max);
+    printf("Typed %s -> %lu\n", menu_typed, (unsigned long) *setting.value);
+}
+
+// ---------------------------------------------------------------------------
 // Controls hint on the bottom line of the screen
 // ---------------------------------------------------------------------------
 
@@ -926,20 +964,6 @@ void draw_menu()
         return;
     }
 
-    if (menu_editing) {
-        display.print("EDITING\n\r");
-        display.print(selected.display_name);
-        display.print("\n\r");
-        const MenuValue* setting = menu_value(selected.item_id);
-        if (setting) {
-            display.print("VALUE: ");
-            print_setting_value(*setting);
-            display.print("\n\r");
-        }
-        draw_controls_text("ENTER: SAVE");
-        return;
-    }
-
     // Print out MenuScreen Title
     display.print(current_menu_screen->display_name);
     display.print("\n\r");
@@ -970,13 +994,23 @@ void draw_menu()
         const MenuValue* setting = menu_value(item.item_id);
         // ACTION items with a value (TEST BEEP shows VOLUME) also take the pot
         if ((item.item_type == EDIT_VALUE || item.item_type == ACTION) && setting) {
-            // The hovered value blinks to show the pot controls it
-            if (menu_index != current_menu_index || blink_on) {
+            if (menu_typing && menu_index == current_menu_index) {
+                // Typed digits with a blinking cursor
+                display.print(" ");
+                display.print(menu_typed);
+                if (blink_on) {
+                    display.print("_");
+                }
+            } else if (menu_index != current_menu_index || blink_on) {
+                // The hovered value blinks to show the pot controls it
                 display.print(" ");
                 print_setting_value(*setting);
             }
         } else if (item.item_type == TOGGLE && setting) {
-            display.print(*setting->value ? " ON" : " OFF");
+            // Blinks when hovered, like the other values (Enter flips it)
+            if (menu_index != current_menu_index || blink_on) {
+                display.print(*setting->value ? " ON" : " OFF");
+            }
         }
         display.print("\n\r");
     }
@@ -1037,11 +1071,6 @@ static uint16_t read_pot_filtered()
     return (uint16_t) (pot_filtered_x16 >> 4);
 }
 
-static void start_editing()
-{
-    menu_editing = true;
-    start_pot_edit();
-}
 
 // Which band (0..band_count-1) a pot reading falls in. The pot range is split into equal bands,
 // one per value, so min and max are as easy to hit as any other value.
@@ -1135,17 +1164,39 @@ void handle_menu()
         return;
     }
 
-    // Menu editing mode (fallback edit screen)
-    if (menu_editing) {
-        const MenuValue* setting = menu_value(selected.item_id);
-        if (setting) {
-            update_value_from_pot(*setting);
+    // Typing a number: digits add, * deletes (or cancels when empty), # cancels, Enter saves.
+    // Takes every key while typing, so * and # don't move the cursor and Enter doesn't also act.
+    const MenuValue* number_setting = menu_number_setting(selected);
+    const char typed_key = numpad_get_key();
+    if (menu_typing) {
+        if (!number_setting) {
+            menu_typing = false; // Shouldn't happen: the cursor can't move while typing
+            return;
         }
-
-        if (btn_pressed[BUTTON_ENTER]) {
-            menu_editing = false;
-            hover_item = nullptr; // Pot must move again before hover editing takes over
+        if (typed_key >= '0' && typed_key <= '9' && menu_typed_length < menu_max_digits(*number_setting)) {
+            menu_typed[menu_typed_length++] = typed_key;
+            menu_typed[menu_typed_length] = '\0';
+        } else if (typed_key == '*') {
+            if (menu_typed_length > 0) {
+                menu_typed[--menu_typed_length] = '\0';
+            }
+            if (menu_typed_length == 0) {
+                menu_typing = false;
+            }
+        } else if (typed_key == '#') {
+            menu_typing = false;
+        } else if (btn_pressed[BUTTON_ENTER]) {
+            menu_apply_typed(*number_setting);
+            menu_typing = false;
+            start_pot_edit(); // The knob must turn again before it overwrites the typed value
         }
+        return;
+    }
+    if (number_setting && typed_key >= '0' && typed_key <= '9') {
+        menu_typing = true;
+        menu_typed[0] = typed_key;
+        menu_typed[1] = '\0';
+        menu_typed_length = 1;
         return;
     }
 
@@ -1175,10 +1226,7 @@ void handle_menu()
                 break;
 
             case EDIT_VALUE:
-                if (menu_value(selected.item_id)) {
-                    start_editing();
-                }
-                break;
+                break; // The knob or typed digits change it
 
             case TOGGLE:
             {
@@ -4873,10 +4921,12 @@ int main() {
         }
 
         numpad_scan();
-        // Key flash: Enter, plus the numpad keys that do something here. In the menus that's only
-        // * and # (the digits do nothing), except on the numpad test, where every key counts.
-        const uint16_t menu_nav_keys = numpad_key_bit('*') | numpad_key_bit('#');
-        const uint16_t flash_keys = (menu_active && !numpad_test_active) ? menu_nav_keys : 0xFFFFu;
+        // Key flash: Enter, plus the numpad keys that do something here. In the menus that's * and #,
+        // and the digits only on a number value (they type it); on the numpad test every key counts.
+        uint16_t flash_keys = 0xFFFFu;
+        if (menu_active && !numpad_test_active && !menu_number_setting(selected_menu_item())) {
+            flash_keys = numpad_key_bit('*') | numpad_key_bit('#');
+        }
         if (btn_pressed[BUTTON_ENTER] || (numpad_pressed & flash_keys)) {
             indicator_key_flash_until_ms = now_ms + INDICATOR_KEY_FLASH_MS;
         }
