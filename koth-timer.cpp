@@ -168,7 +168,7 @@ extern "C" {
 #define DEFAULT_SAFE_ROUNDS 3
 #define BOMB_QUIET_AFTER_MS 10000   // BOMB (not TTT): armed beeps start at VOLUME, then drop after this long...
 #define BOMB_QUIET_SOUND_LEVEL 51   // ...to at most this sound level (AUTO scale; 51 = quietest HIGH tone) for the defuser's ears
-#define EAR_SAFE_SOUND_LEVEL_MAX 20 // Cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
+#define DEFAULT_EAR_SAFE_SOUND_LEVEL 30 // EAR VOL: cap on the sound level (AUTO scale) in games played with your head next to the box (SAFE+BOMB, TALK & DEFUSE)
 // Talk & Defuse
 #define TALK_MODULES_MAX 10
 #define TALK_MODULE_TYPES 5          // Module types (TalkModuleType); MODULES offers each one on its own
@@ -178,7 +178,7 @@ extern "C" {
 #define DEFAULT_TALK_TIME 300
 #define TALK_STRIKES 3               // 3 STRIKES: this many mistakes explodes the bomb
 #define TALK_PENALTY_MS 15000        // TIME TRIAL: added to the time for each mistake
-#define TALK_TRIAL_BEEP_PERIOD_MS 3000 // TIME TRIAL: one bomb beep this often
+#define TALK_BEEP_PERIOD_MS 5000     // One bomb beep this often (both modes; no speeding up)
 #define TALK_BAR_LEDS 16             // Indicator LED bar (fitted in place of the LED rope)
 #define TALK_BAR_BRIGHTNESS 80
 #define TALK_BAR_HUE_DEG 240        // LED bar colour (blue, so it can't be mixed up with the green LED)
@@ -201,11 +201,9 @@ extern "C" {
 #define RADIO_BLINK_FAR_MS 1000      // ...period at the edge of the range...
 #define RADIO_BLINK_NEAR_MS 80       // ...and on the station (fastest)
 #define MORSE_UNIT_MS 80             // Morse dot length (about 15 words per minute)
-#define RADIO_MORSE_RANGE_STEPS 5    // Morse (LOW tone) is heard within this many steps (0.25 MHz) of the station
-#define RADIO_MORSE_FADE_SHIFT 2     // Morse volume divides by 2^this (4) for each step off the station, down to
-                                     // RADIO_MORSE_VOLUME_MIN_PERCENT: quiet until you're right on it
-#define RADIO_MORSE_VOLUME_MAX_PERCENT 8 // Full Morse volume (or VOLUME, if lower)
-#define RADIO_MORSE_VOLUME_MIN_PERCENT 1
+#define RADIO_MORSE_RANGE_STEPS 5    // Morse is heard within this many steps (0.25 MHz) of the station
+#define RADIO_MORSE_FADE_SHIFT 2     // Morse sound level (EAR VOL on the station) divides by 2^this (4) for each
+                                     // step off it, down to level 1: quiet until you're right on it
 #define SAFE_MESSAGE_MS 1000        // How long "WRONG!" / "CLICK!" shows
 #define SAFE_BEEP_ON_MS 40
 #define SAFE_BEEP_PERIOD_FAR_MS 1000 // Beep period at the edge of the detect range
@@ -433,6 +431,7 @@ enum MenuItemID
     GREEN_LED_TEST,
     BEEPER_TEST,
     BEEPER_VOLUME,
+    BEEPER_EAR_LEVEL,
     BEEPER_ENABLED,
     BEEPER_TONE,
 };
@@ -494,6 +493,7 @@ MenuItem beeper_menu_items[] = {
     MenuItem("TEST BEEP", ACTION, BEEPER_TEST),
     MenuItem("VOLUME", EDIT_VALUE, BEEPER_VOLUME),
     MenuItem("TONE", EDIT_VALUE, BEEPER_TONE),
+    MenuItem("EAR VOL", ACTION, BEEPER_EAR_LEVEL), // Pot sets it; Enter plays a beep at that level
     MenuItem("SOUND", TOGGLE, BEEPER_ENABLED),
     MenuItem("BACK", BACK),
 };
@@ -585,6 +585,13 @@ uint32_t configured_bomb_ttt_mode = 0;  // TOGGLE: TTT-style bomb (pot sets the 
 uint32_t configured_safe_rounds = DEFAULT_SAFE_ROUNDS;
 uint32_t configured_beeper_volume_percent = DEFAULT_BEEPER_VOLUME_PERCENT;
 uint32_t configured_beeper_enabled = 1; // TOGGLE: 0 = off, 1 = on
+uint32_t configured_ear_safe_level = DEFAULT_EAR_SAFE_SOUND_LEVEL; // EAR VOL (AUTO sound level)
+
+// Sound level for games played with your head next to the box: VOLUME, capped at EAR VOL
+static uint32_t ear_safe_level()
+{
+    return std::min<uint32_t>(configured_beeper_volume_percent, configured_ear_safe_level);
+}
 enum TalkMode
 {
     TALK_MODE_TRIAL,   // Time penalty per mistake, no explosion
@@ -627,7 +634,14 @@ uint32_t led_test_hue_deg = 0;
 uint32_t led_test_brightness = DEFAULT_LED_TEST_BRIGHTNESS;
 uint32_t led_test_count = NUM_LEDS;
 
-bool beeper_test_requested = false; // Set by the menu, handled by the main loop
+// Test beep requested by the menu, handled by the main loop
+enum class BeeperTest
+{
+    NONE,
+    VOLUME, // TEST BEEP: TONE and VOLUME
+    EAR     // EAR VOL: the level the ear-safe games use
+};
+BeeperTest beeper_test_requested = BeeperTest::NONE;
 
 uint8_t btn_new_state[NUM_BUTTONS];
 absolute_time_t btn_poll_time;
@@ -769,6 +783,7 @@ static const MenuValue* menu_value(MenuItemID id)
     static const MenuValue safe_rounds = {&configured_safe_rounds, SAFE_ROUNDS_MIN, SAFE_ROUNDS_MAX, 1, ""};
     static const MenuValue bomb_time = {&configured_bomb_time_seconds, BOMB_TIME_MIN_SECONDS, BOMB_TIME_MAX_SECONDS, BOMB_TIME_STEP_SECONDS, "s"};
     static const MenuValue beeper_volume = {&configured_beeper_volume_percent, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, "%"};
+    static const MenuValue ear_safe_level = {&configured_ear_safe_level, BEEPER_VOLUME_MIN_PERCENT, BEEPER_VOLUME_MAX_PERCENT, BEEPER_VOLUME_STEP_PERCENT, ""};
     static const MenuValue beeper_enabled = {&configured_beeper_enabled, 0, 1, 1, ""};
     static const MenuValue beeper_tone = {&configured_beeper_tone, 0, TONE_COUNT - 1, 1, "", beep_tone_names};
     static const MenuValue talk_mode = {&configured_talk_mode, 0, TALK_MODE_COUNT - 1, 1, "", talk_mode_names};
@@ -786,6 +801,7 @@ static const MenuValue* menu_value(MenuItemID id)
         case SAFE_ROUNDS:      return &safe_rounds;
         case BEEPER_VOLUME:    return &beeper_volume;
         case BEEPER_TEST:      return &beeper_volume; // Pot sets VOLUME while hovering TEST BEEP
+        case BEEPER_EAR_LEVEL: return &ear_safe_level;
         case BEEPER_ENABLED:   return &beeper_enabled;
         case BEEPER_TONE:      return &beeper_tone;
         case TALK_MODE:        return &talk_mode;
@@ -1224,7 +1240,9 @@ void handle_menu()
                     led_test_active = true;
                     start_pot_edit();
                 } else if (selected.item_id == BEEPER_TEST) {
-                    beeper_test_requested = true;
+                    beeper_test_requested = BeeperTest::VOLUME;
+                } else if (selected.item_id == BEEPER_EAR_LEVEL) {
+                    beeper_test_requested = BeeperTest::EAR;
                 } else if (selected.item_id == GREEN_LED_TEST) {
                     green_led_test_active = true;
                 } else if (selected.item_id == NUMPAD_TEST) {
@@ -1338,7 +1356,6 @@ static uint32_t safe_beep_period_ms(uint32_t feedback_distance)
         - (uint32_t) ((SAFE_BEEP_PERIOD_FAR_MS - SAFE_BEEP_PERIOD_NEAR_MS) * closeness * closeness);
 }
 
-static uint32_t morse_volume_percent = 1;  // Volume of the MORSE pattern (always the LOW tone)
 static uint32_t buzzer_level_override = 0; // Non-zero: sound level (1-100) that replaces TONE and VOLUME (TTT bomb beeps)
 static uint32_t buzzer_pwm_freq_hz = 0;
 
@@ -1393,11 +1410,6 @@ static void current_tone_volume(BeepTone* tone, uint32_t* volume_percent) {
     if (safe_sound_style) {
         *tone = TONE_LOW;
         *volume_percent = SAFE_BEEP_VOLUME_PERCENT;
-        return;
-    }
-    if (buzzer.pattern == BeepPattern::MORSE) {
-        *tone = TONE_LOW;
-        *volume_percent = morse_volume_percent;
         return;
     }
     if (buzzer.pattern == BeepPattern::COMBO && combo_source == COMBO_SOURCE_SAFE) {
@@ -2973,7 +2985,7 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
 {
     // Armed bomb beeps (both stages): VOLUME as an AUTO sound level, capped so they don't blast your ears
     const uint32_t bomb_level = bomb.phase == BombPhase::ARMED && !in_menu
-        ? std::min<uint32_t>(configured_beeper_volume_percent, EAR_SAFE_SOUND_LEVEL_MAX) : 0;
+        ? ear_safe_level() : 0;
     buzzer_level_override = bomb_level;
 
     if (in_menu) {
@@ -3019,7 +3031,7 @@ static void update_combo_sound(uint32_t now_ms, bool in_menu)
 //   Bomb indicators, random for each game and fixed for the whole game:
 //     - the green indicator LED is lit or unlit (it shows nothing else in this mode)
 //     - the LED bar (fitted in place of the rope) lights 1-16 LEDs in blue
-//   TIME TRIAL: stopwatch, each mistake adds TALK_PENALTY_MS, one beep every 3 s.
+//   TIME TRIAL: stopwatch, each mistake adds TALK_PENALTY_MS. Both modes beep once every TALK_BEEP_PERIOD_MS.
 //   3 STRIKES: bomb timer from TIME, TALK_STRIKES mistakes or the timer running out explodes it.
 //   Enter is locked while the bomb is live; modules get it as key 'E' (for future modules).
 //
@@ -4513,9 +4525,9 @@ static void render_talk_leds()
 // Bomb beep: countdown_remaining_ms to pass to update_buzzer for the TTT_BOMB pattern
 static uint32_t talk_beep_countdown_ms(uint32_t now_ms)
 {
-    // TIME TRIAL: a fixed period (the TTT pattern's period is time left / TTT_BEEP_PERIOD_DIVISOR)
-    return talk.mode == TALK_MODE_STRIKES ? talk_remaining_ms(now_ms)
-                                          : TALK_TRIAL_BEEP_PERIOD_MS * TTT_BEEP_PERIOD_DIVISOR;
+    // A fixed period in both modes (the TTT pattern's period is time left / TTT_BEEP_PERIOD_DIVISOR)
+    (void) now_ms;
+    return TALK_BEEP_PERIOD_MS * TTT_BEEP_PERIOD_DIVISOR;
 }
 
 // LAMP: the bomb indicator, except during the radio module, where it blinks faster closer to the
@@ -4545,7 +4557,7 @@ static void update_talk_sound(uint32_t now_ms, bool in_menu)
 {
     safe_sound_style = false;
     // Every sound (beeps, WRONG, DONE, explosion) is VOLUME as an AUTO sound level, capped for the defuser's ears
-    buzzer_level_override = in_menu ? 0 : std::min<uint32_t>(configured_beeper_volume_percent, EAR_SAFE_SOUND_LEVEL_MAX);
+    buzzer_level_override = in_menu ? 0 : ear_safe_level();
 
     if (in_menu) {
         talk.pending_sound = BeepPattern::NONE;
@@ -4565,20 +4577,21 @@ static void update_talk_sound(uint32_t now_ms, bool in_menu)
                 return; // Let it finish
             }
             if (talk.modules[talk.current].type == TalkModuleType::RADIO && talk.next_module_ms == 0) {
-                // Radio: the bomb beeps are muted. The station's Morse (LOW tone) is heard within
-                // RADIO_MORSE_RANGE_STEPS and fades exponentially: full volume only on the station.
+                // Radio: the bomb beeps are muted. The station's Morse is heard within
+                // RADIO_MORSE_RANGE_STEPS and fades exponentially: the ear-safe level only on the station.
                 const uint8_t distance = radio_distance(talk.modules[talk.current].radio);
                 if (distance <= RADIO_MORSE_RANGE_STEPS) {
-                    const uint32_t full = std::clamp<uint32_t>(configured_beeper_volume_percent,
-                                                               RADIO_MORSE_VOLUME_MIN_PERCENT, RADIO_MORSE_VOLUME_MAX_PERCENT);
-                    const uint32_t volume = std::max<uint32_t>(full >> (RADIO_MORSE_FADE_SHIFT * distance),
-                                                               RADIO_MORSE_VOLUME_MIN_PERCENT);
-                    morse_volume_percent = volume;
+                    const uint32_t level = std::max<uint32_t>(ear_safe_level() >> (RADIO_MORSE_FADE_SHIFT * distance), 1u);
+                    buzzer_level_override = level;
                     start_beep_pattern(BeepPattern::MORSE, now_ms);
-                    static uint32_t logged_volume = 0;
-                    if (volume != logged_volume) {
-                        logged_volume = volume;
-                        talk_log(now_ms, "morse LOW tone, volume %lu%%", (unsigned long) volume);
+                    static uint32_t logged_level = 0;
+                    if (level != logged_level) {
+                        logged_level = level;
+                        BeepTone tone;
+                        uint32_t volume;
+                        sound_level_to_tone_volume(level, &tone, &volume);
+                        talk_log(now_ms, "morse level %lu (%s tone, volume %lu%%)", (unsigned long) level,
+                                 tone == TONE_HIGH ? "HIGH" : "MED", (unsigned long) volume);
                     }
                 } else {
                     stop_buzzer();
@@ -5001,13 +5014,20 @@ int main() {
         // Testing Round active = 1 hz beep
         // During overtime: Only play the capping sound if the non leading team is capping
         // For Blue Capping use DOUBLE_ONE_HZ beep pattern, for Red Capping use TRIPLE_ONE_HZ beep pattern
-        if (beeper_test_requested) {
-            beeper_test_requested = false;
+        static bool ear_test_playing = false;
+        if (beeper_test_requested != BeeperTest::NONE) {
+            ear_test_playing = beeper_test_requested == BeeperTest::EAR;
+            buzzer_level_override = ear_test_playing ? ear_safe_level() : 0;
+            printf("Test beep%s\n", ear_test_playing ? " (EAR VOL)" : "");
+            beeper_test_requested = BeeperTest::NONE;
             play_beep_pattern_once(BeepPattern::TEST_BEEP, now_ms);
         }
 
         if (buzzer.pattern == BeepPattern::TEST_BEEP) {
             // Let the test beep finish
+        } else if (ear_test_playing) {
+            ear_test_playing = false;
+            buzzer_level_override = 0; // The EAR VOL test beep is done
         } else if (active_mode == GameMode::BOMB) {
             update_bomb_sound(now_ms);
         } else if (active_mode == GameMode::SAFE) {

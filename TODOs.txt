@@ -177,6 +177,18 @@ Editing settings
 
 [x] Look into reducing beeper volume
 
+General game changes
+[] Mistakes and Module completions should be more obvious. Aka clear the whole screen, then say the message.
+[] Perhaps controls should be removed from the screen and etched on the box instead. 
+[] Look into if 0 can be removed as the enter key in all cases.
+[x] Remove faster beeping in 3 strikes mode.
+[x] 1 beep every 5 seconds instead
+[x] have the safe ear level volume adjustable and louder by default (40%). In a noisy environment it is hard to hear.
+[] change sawtooth wave to triangle wave in wires module
+[] the tap on the button requires too long of a press, some players tapped too quickly. Reduce the min pressed threshold.
+[] Change the dial module rules to have 2 tables, one if there is more than 8 and one if there is 8 or less. Make the numbers random, not just opposite of the dial.
+
+
 System Settings
 [x] Add LED test mode
     [x] Change what the pot does, colour, brightness, or LED lit amount (from bottom of led bar to top)

@@ -2,24 +2,26 @@
 
 You are the experts. The defuser can see the bomb but not this manual; you can read this manual but not the bomb. Talk them through it.
 
-The bomb has one or more **modules**, shown one at a time. Solve each module to move on to the next. Every mistake costs you: a time penalty in Time Trial, a strike in 3 Strikes (three strikes and the bomb explodes).
+The bomb has one or more **modules**, shown one at a time on the bomb screen. Solve each module to move on to the next. Every mistake costs you: a time penalty in Time Trial, a strike in 3 Strikes (three strikes and the bomb explodes).
 
 ## Bomb indicators
 
-Some rules depend on the bomb itself. Ask the defuser about these; they stay the same for the whole bomb.
+Some disarming instructions will change based on the bomb indicators. These indicators **stay the same** during a game.
 
 - **LAMP**: the single green light on the bomb, either lit or unlit. (Not part of the LED bar.)
-- **LED bar**: on the back of the bomb, a row of blue LEDs. Count the lit LEDs (1 to 16).
+- **LED bar**: on the back of the bomb, a row of blue lit LEDs. (1 to 16).
 
 <div style="page-break-before: always; break-before: page;"></div>
 
 ## Module: Wires
 
-The bomb shows 3 to 6 horizontal wires. Cut exactly one: the right one disarms the module.
+The bomb screen shows several types of horizontal wires on it.
 
 **Controls:** `*` and `#` move the selection box up and down. **0** or **Enter** cuts the selected wire.
 
-- Wires are counted from the **top**: the top wire is the first wire.
+- A wire module can have 3-6 horizontal wires on it.
+- Only **one** wire needs to be cut to disarm the module.
+- Wire ordering begins with the first on the top.
 - Each wire is exactly one of these types:
 
 | Type | Looks like |
@@ -27,10 +29,8 @@ The bomb shows 3 to 6 horizontal wires. Cut exactly one: the right one disarms t
 | Solid | a plain, unbroken straight line `─────` |
 | Dashed | short dashes with gaps `── ── ──` |
 | Dotted | single dots `· · · · ·` |
-| Wavy | a smooth wave `∿∿∿∿∿` |
-| Sawtooth | ramps that rise and drop straight down `/│/│/│` |
-
-Count the wires, then use the matching list. Go down the rules in order and follow the **first** one that is true.
+| Wavy | a smooth sinewave `∿∿∿∿∿` |
+| Sawtooth | ramps that rise and drop straight down `/|/│/│` |
 
 ### 3 wires
 1. If there are no dashed wires and an even number of LEDs is lit on the LED bar, cut the second wire.
@@ -61,12 +61,9 @@ Count the wires, then use the matching list. Go down the rules in order and foll
 
 ## Module: Button
 
-The bomb shows one big round button with a word on it, and 4 small circles on its right.
+The bomb screen shows one big round button with a word on it, and 4 small circles stacked vertically on its right.
 
-**Controls:** **0** or **Enter** is the button.
-
-- **Press and immediately release** means a quick tap: let go within half a second.
-- **Hold** means keep it pressed, then follow "Releasing a Held Button" below.
+**Controls:** **0** or **Enter** presses the button.
 
 Go down the rules in order and follow the **first** one that is true.
 
@@ -94,16 +91,16 @@ While the button is held, some of the 4 circles light up. Count the lit circles 
 
 ## Module: Code
 
-The bomb shows a 4-digit code. Change it with the rules below, then have the defuser type the result.
+The bomb screen shows a 4-digit code. Change it with the rules below, then have the defuser type the result.
 
 **Controls:** type the 4 digits on the numpad (0 is a digit here). The code is checked as soon as the 4th digit is typed: there is no Enter. `*` clears the typing.
 
 **Go through ALL five rules, top to bottom.** Do every rule that applies, each one to the code you have so far.
 
-1. LAMP **lit**: add 1 to the first digit (9 becomes 0).
+1. LAMP **lit**: add 1 to the first digit (if number is 9, it becomes 0).
 2. **More than 8** LEDs lit: change every 0 to 8.
 3. **Even** number of LEDs lit: change every 2 to 1.
-4. LAMP **unlit**: swap the first and last digits.
+4. LAMP is **unlit**: swap the first and last digits.
 5. **Odd** number of LEDs lit: change the last digit to 2.
 
 **Example:** code **9205**, LAMP lit, 10 LEDs lit on the LED bar.
@@ -123,7 +120,7 @@ Type **8185**.
 
 ## Module: Dial
 
-The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**.
+The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered 1 to 8**.
 
 **Controls:** turn the knob to move the needle. **0** or **Enter** submits the position.
 
@@ -140,7 +137,7 @@ The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered
 | ○ ○ ● ● | ● ○ ● ○ | 7 |
 | ● ○ ○ ○ | ● ● ○ ● | 8 |
 
-**Step 2.** Adjust it. Do each step that applies, in this order:
+**Step 2.** Adjust the position from table above. Do each step that applies, in this order:
 
 1. LAMP **lit**: add 1 (8 becomes 1).
 2. **More than 8** LEDs lit: change to the opposite position on the dial:
@@ -155,13 +152,13 @@ The bomb shows **8 dots in two rows** (● lit, ○ unlit) and a **dial numbered
 
 ## Module: Radio
 
-The bomb shows a **radio tuning scale** with a needle, and the frequency below it (138.70 to 141.30 MHz).
+The bomb shows a **radio tuning scale** with a needle, and the frequency below it in Mhz
 
-**Controls:** turn the knob to tune, in steps of 0.05 MHz. **0** or **Enter** locks in the frequency shown.
+**Controls:** turn the knob to tune. **0** or **Enter** locks in the frequency shown.
 
 The **LAMP** is used by the radio during this module: ignore it as an indicator here.
 
-**Step 1.** The defuser tunes until they find the station: the lamp will blink faster and the morse code will be louder near the station. **On** the station, the LAMP blinks as fast as it can. The defuser reads out that frequency.
+**Step 1.** The defuser tunes until they find the single station: the lamp will blink faster and the morse code will be louder near the station. **On** the station, the LAMP blinks as fast as it can. The defuser reads out that frequency.
 
 **Step 2.** Look up the station's lock-in frequency.
 
@@ -178,6 +175,6 @@ The **LAMP** is used by the radio during this module: ignore it as an indicator 
 
 **Step 3.** An **even** number of LEDs lit: add 0.05 MHz to the lock-in frequency.
 
-**Step 4.** The defuser tunes to that frequency and locks it in. The lock-in frequency makes no sound: read the number on the screen.
+**Step 4.** The defuser tunes to that frequency and locks it in. The lock-in frequency **makes no sound**
 
 **Example:** station 139.85, 6 LEDs lit: 141.15 + 0.05 = **141.20**. Lock in 141.20.
