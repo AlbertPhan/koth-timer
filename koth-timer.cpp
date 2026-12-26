@@ -173,7 +173,7 @@ extern "C" {
 #define TALK_MODULES_MAX 10
 #define TALK_MODULE_TYPES 5          // Module types (TalkModuleType); MODULES offers each one on its own
 #define TALK_TIME_MIN_SECONDS 30     // 3 STRIKES bomb time
-#define TALK_TIME_MAX_SECONDS 600
+#define TALK_TIME_MAX_SECONDS 900
 #define TALK_TIME_STEP_SECONDS 10
 #define DEFAULT_TALK_TIME 300
 #define TALK_STRIKES 3               // 3 STRIKES: this many mistakes explodes the bomb
