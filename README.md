@@ -1,9 +1,15 @@
-# KOTH Timer
+# King Of The Hill Timer and Game Box
 
 Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It runs a King of the Hill timer and several objective games (bomb defusal, safe cracking), using an OLED screen, an LED rope pole, a buzzer, an indictor led, a numpad, and a knob (potentiometer). There is also a power bank thrown inside the enclosure which is wired to a power switch and usb port, allowing charging and programming.
 
 ## Video of Nerf game featuring the timer ##
-https://youtu.be/ahBiZuCHP-w
+[![Nerf game featuring the timer](https://img.youtube.com/vi/ahBiZuCHP-w/hqdefault.jpg)](https://youtu.be/ahBiZuCHP-w)
+
+![Koth Timer setup up in field](Pictures/Koth-timer-in-field.png)
+
+## Talk and Defuse Mode ##
+![Bomb Setup with no footswitches or large led bar pole.](Pictures/talk-and-defuse.jpg)
+![Top of bomb showing LED BAR](Pictures/talk-and-defuse-led-bar.jpg)
 
 ## Hardware
 
