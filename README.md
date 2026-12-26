@@ -2,6 +2,9 @@
 
 Firmware for a Raspberry Pi Pico game box for airsoft/paintball/nerf games. It runs a King of the Hill timer and several objective games (bomb defusal, safe cracking), using an OLED screen, an LED rope pole, a buzzer, an indictor led, a numpad, and a knob (potentiometer). There is also a power bank thrown inside the enclosure which is wired to a power switch and usb port, allowing charging and programming.
 
+## Video of Nerf game featuring the timer ##
+https://youtu.be/ahBiZuCHP-w
+
 ## Hardware
 
 | Part | Pin(s) | Notes |

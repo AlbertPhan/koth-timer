@@ -180,7 +180,7 @@ extern "C" {
 #define TALK_PENALTY_MS 15000        // TIME TRIAL: added to the time for each mistake
 #define TALK_BEEP_PERIOD_MS 5000     // One bomb beep this often (both modes; no speeding up)
 #define TALK_BAR_LEDS 16             // Indicator LED bar (fitted in place of the LED rope)
-#define TALK_BAR_BRIGHTNESS 80
+#define TALK_BAR_BRIGHTNESS 20
 #define TALK_BAR_HUE_DEG 240        // LED bar colour (blue, so it can't be mixed up with the green LED)
 #define TALK_BAR_HIGH 8              // Wire rules: "more than 8 LEDs lit"
 #define TALK_MISTAKE_MS 1200         // Full-screen "WRONG!" after a mistake (module hidden, keys ignored)

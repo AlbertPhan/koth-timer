@@ -72,7 +72,7 @@ Go down the rules in order and follow the **first** one that is true.
 3. If the button says **ABORT**, hold the button and refer to "Releasing a Held Button".
 4. If the button says **EXPLODE** and the LAMP is lit, press and immediately release the button.
 5. If the button says **TAP** and the LAMP is lit, press and immediately release the button.
-6. If the LAMP is unlit and more than 8 LEDs are lit on the LED bar, press and immediately release the button.
+6. If the **LAMP is unlit and more than 8 LEDs are lit** on the LED bar, press and immediately release the button.
 7. If the button says **DETONATE** and an odd number of LEDs is lit on the LED bar, press and immediately release the button.
 8. Otherwise, hold the button and refer to "Releasing a Held Button".
 
@@ -124,7 +124,9 @@ The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial n
 
 **Controls:** turn the knob to move the needle. **Enter** submits the position.
 
-**Step 1.** Find the pattern that matches **both** rows, then read its position from the column for the number of LEDs lit on the LED bar. The move on to step 2.
+|**Step 1.** |
+|---|
+|Find the pattern that matches **both** rows, then read its position from the column for the number of LEDs lit on the LED bar. Then move on to step 2.|
 
 | Top row | Bottom row | 8 or fewer LEDs | More than 8 LEDs |
 |---|---|---|---|
@@ -137,7 +139,10 @@ The bomb screen shows **8 dots in two rows** (● lit, ○ unlit) and a **dial n
 | ○ ● ● ○ | ● ● ○ ○ | 6 | 1 |
 | ● ○ ○ ● | ○ ● ○ ● | 2 | 5 |
 
-**Step 2.** LAMP **lit**: add 1 to the position (8 becomes 1).
+| **Step 2.** |
+|---|
+| LAMP **lit**: add 1 to the position (8 becomes 1). |
+
 
 **Example:** top row ● ● ○ ○, bottom row ● ○ ● ○, 10 LEDs lit, LAMP lit: 8 → **1**. Turn to 1. (Check both rows: each row on its own matches two patterns.)
 
@@ -151,9 +156,13 @@ The bomb shows a **radio tuning scale** with a needle, and the frequency below i
 
 The **LAMP** is used by the radio during this module: ignore it as an indicator here.
 
-**Step 1.** The defuser tunes until they find the single station: the lamp will blink faster and the morse code will be louder near the station. **On** the station, the LAMP blinks as fast as it can. The defuser reads out that frequency.
+| **Step 1.** |
+|---|
+|The defuser tunes until they find the single station: the lamp will blink faster and the morse code will be louder near the station. **On** the station, the LAMP blinks **as fast as it can**. The defuser reads out that frequency.|
 
-**Step 2.** Look up the station's lock-in frequency.
+| **Step 2.** |
+|---|
+| Look up the station's lock-in frequency. |
 
 | Station (MHz) | Lock-in (MHz) |
 |---|---|
@@ -166,8 +175,12 @@ The **LAMP** is used by the radio during this module: ignore it as an indicator 
 | 140.90 | 138.95 |
 | 141.25 | 140.35 |
 
-**Step 3.** An **even** number of LEDs lit: add 0.05 MHz to the lock-in frequency.
+| **Step 3.** |
+|---|
+| An **even** number of LEDs lit: add 0.05 MHz to the lock-in frequency. |
 
-**Step 4.** The defuser tunes to that frequency and locks it in. The lock-in frequency **makes no sound**
+|**Step 4.** |
+|---|
+| The defuser tunes to that frequency and locks it in. The lock-in frequency **makes no sound**. |
 
 **Example:** station 139.85, 6 LEDs lit: 141.15 + 0.05 = **141.20**. Lock in 141.20.
