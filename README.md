@@ -39,7 +39,7 @@ Menus show no controls line: the controls are marked on the box.
 ## Game modes
 
 - **Classic KOTH**: after a 10 s countdown, teams hold their foot switch to capture. First to reach WIN TIME wins. If ROUND TIME runs out, overtime starts: the losing team keeps it alive by capping, and each lead change shortens the overtime window. The LED rope shows each team's progress from the centre outwards.
-- **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out, and drop to a quieter HIGH tone after the first 10 s to protect the defuser's ears. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code and a short silent start.
+- **Bomb Defuse**: one player arms the bomb by typing the arm code, then the other team must type the defuse code before the timer runs out. Beeps speed up as time runs out, and drop to a quieter HIGH tone after the first 10 s to protect the defuser's ears. Options: code lengths, bomb time, SHOW TIME (show the countdown), and **(Trouble in Terrorist Town)TTT MODE**, where the knob sets the bomb time while arming and longer bombs beep quieter, with a longer defuse code (4 digits at the shortest time up to 32 at the longest, whatever CODE LEN is set to) and a short silent start.
 - **Safe Pick**: turn the knob to find a hidden number, guided by beeps and the LED rope (faster beeps and blue flashes as you get closer). Press `0` to try; a wrong try locks you out for 5 s. Crack the set number of ROUNDS as fast as you can.
 - **SAFE+BOMB**: the bomb is armed immediately. Crack the safe, then type the defuse code, all before the bomb goes off.
 - **TALK & DEFUSE**: a team game where the defuser sees the bomb and the experts read the manual (see [Talk & Defuse manual](#talk--defuse-manual)). Solve the modules (Wires, Button, Code, Dial, Radio) one at a time. TRIAL adds a time penalty per mistake; 3 STRIKES has a bomb timer and explodes on the third mistake. In both, the bomb beeps once every 5 s. MODULES picks EACH (one of every type), a single type for testing, or 1-10 random modules.
@@ -90,10 +90,23 @@ It needs Python and Chrome or Edge (found automatically). The rules in MANUAL.md
    git clone --recurse-submodules https://github.com/AlbertPhan/koth-timer
    ```
 3. Open the folder in VS Code and use the extension's **Compile Project** (or run `ninja -C build`).
-4. Flash `build/koth-timer.uf2`: enter the bootloader (Boot button, the hidden combo, ENTER BOOT in the System menu) and copy the file to the `RPI-RP2` drive, or use the extension's **Run Project**.
+4. Flash `build/koth-timer.uf2`: enter the bootloader (Boot button, the hidden combo, ENTER BOOT in the System menu) and copy the file to the `RPI-RP2` drive, or use the extension's **Run Project**, or the auto flasher below.
+
+### Auto flasher (Windows)
+
+`auto-pico-flasher.py` copies `build/koth-timer.uf2` onto every Pico that shows up in bootloader mode, so you don't have to drag the file each time.
+
+1. Install [Python](https://www.python.org/) 3. The first run installs `pywin32` itself.
+2. Run it from the repo (or double-click it) and leave it open:
+   ```
+   python auto-pico-flasher.py
+   ```
+3. Put a Pico in bootloader mode. The script flashes it, waits for it to reboot, then waits for the next one.
+4. Rebuild whenever you like: the script reads the UF2 fresh each time and prints when it was built, so you can tell the new firmware went on. Press Ctrl+C to stop.
 
 USB serial (stdio) prints debug info such as key presses and safe targets.
 
 ## AI disclosure
+[AI:W]
 
-Several aspects of this koth-timer were code-assisted by AI. I made all the decisions of what to add and how the game modes should feel.
+Several aspects of this koth-timer and game modes were code-assisted by AI. I made all the decisions of what to add and how the game modes should feel.
